@@ -759,35 +759,24 @@ final class RadioController {
         tleStatus = "正在从 CelesTrak 更新…"
         let snapshot = satellites
         Task {
-            do {
-                let ids = snapshot.map { String($0.noradID) }.joined(separator: ",")
-                let url = URL(string: "https://celestrak.org/NORAD/elements/gp.php?CATNR=\(ids)&FORMAT=tle")!
-                var req = URLRequest(url: url)
-                req.timeoutInterval = 12
-                let (data, _) = try await URLSession.shared.data(for: req)
-                if let text = String(data: data, encoding: .utf8), text.contains("1 ") {
-                    try? FileManager.default.createDirectory(at: Self.tleCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? text.write(to: Self.tleCacheURL, atomically: true, encoding: .utf8)
-                    let updated = SatellitePropagator.applyTLEText(text, to: snapshot)
-                    await MainActor.run {
-                        self.satellites = updated
-                        self.recomputePasses()
-                        self.recomputeOrbitTrack()
-                        self.updateSatelliteObservation()
-                        self.tleStatus = "星历已更新"
-                        self.isFetchingTLE = false
-                    }
-                    return
-                }
+            let text = await SatellitePropagator.fetchTLEText(for: snapshot.map(\.noradID))
+            if text.contains("1 ") {
+                try? FileManager.default.createDirectory(at: Self.tleCacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? text.write(to: Self.tleCacheURL, atomically: true, encoding: .utf8)
+                let updated = SatellitePropagator.applyTLEText(text, to: snapshot)
                 await MainActor.run {
-                    self.tleStatus = "使用内置星历"
+                    self.satellites = updated
+                    self.recomputePasses()
+                    self.recomputeOrbitTrack()
+                    self.updateSatelliteObservation()
+                    self.tleStatus = "星历已更新"
                     self.isFetchingTLE = false
                 }
-            } catch {
-                await MainActor.run {
-                    self.tleStatus = "离线（使用内置星历）"
-                    self.isFetchingTLE = false
-                }
+                return
+            }
+            await MainActor.run {
+                self.tleStatus = "离线（使用内置星历）"
+                self.isFetchingTLE = false
             }
         }
     }

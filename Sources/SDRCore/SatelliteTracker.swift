@@ -15,11 +15,14 @@ public struct GroundStation: Codable, Equatable, Hashable, Sendable {
     }
 
     public static let presets: [GroundStation] = [
-        GroundStation(name: "北京", latitude: 39.9042, longitude: 116.4074, altitude: 45),
+        GroundStation(name: "芜湖", latitude: 31.3529, longitude: 118.4331, altitude: 15),
+        GroundStation(name: "南京", latitude: 32.0603, longitude: 118.7969, altitude: 20),
+        GroundStation(name: "合肥", latitude: 31.8206, longitude: 117.2272, altitude: 30),
         GroundStation(name: "上海", latitude: 31.2304, longitude: 121.4737, altitude: 10),
+        GroundStation(name: "杭州", latitude: 30.2741, longitude: 120.1551, altitude: 20),
+        GroundStation(name: "北京", latitude: 39.9042, longitude: 116.4074, altitude: 45),
         GroundStation(name: "广州", latitude: 23.1291, longitude: 113.2644, altitude: 20),
         GroundStation(name: "深圳", latitude: 22.5431, longitude: 114.0579, altitude: 20),
-        GroundStation(name: "杭州", latitude: 30.2741, longitude: 120.1551, altitude: 20),
         GroundStation(name: "成都", latitude: 30.5728, longitude: 104.0668, altitude: 500),
         GroundStation(name: "武汉", latitude: 30.5928, longitude: 114.3055, altitude: 30),
         GroundStation(name: "西安", latitude: 34.3416, longitude: 108.9398, altitude: 400),
@@ -122,38 +125,44 @@ public enum SatellitePropagator {
         SatelliteElement(
             noradID: 25544, name: "国际空间站 ISS", downlinkHz: 145_800_000,
             mode: .nfm, bandwidth: 16_000, kind: .sstv,
-            line1: "1 25544U 98067A   26335.50000000  .00016717  00000-0  30000-3 0  9995",
-            line2: "2 25544  51.6416 210.4520 0005412  85.2310 274.9200 15.50103472482105"
+            line1: "1 25544U 98067A   26337.07034294  .00006563  00000+0  12413-3 0  9993",
+            line2: "2 25544  51.6310 184.3015 0007384  89.8975 270.2860 15.49694823597937"
+        ),
+        SatelliteElement(
+            noradID: 48274, name: "中国空间站 天宫 CSS", downlinkHz: 437_550_000,
+            mode: .nfm, bandwidth: 16_000, kind: .voice,
+            line1: "1 48274U 21035A   26337.12794409  .00015664  00000+0  19214-3 0  9994",
+            line2: "2 48274  41.4711  15.2853 0008734 342.6689  17.3850 15.59943919319551"
         ),
         SatelliteElement(
             noradID: 57166, name: "Meteor-M N2-3 气象云图", downlinkHz: 137_900_000,
             mode: .wfm, bandwidth: 140_000, kind: .digitalImage,
-            line1: "1 57166U 23091A   26335.50000000  .00000120  00000-0  65000-4 0  9991",
-            line2: "2 57166  98.7120 342.1800 0004120 112.4000 247.7300 14.22154210178204"
+            line1: "1 57166U 23091A   26337.28939713 -.00000015  00000+0  12048-4 0  9998",
+            line2: "2 57166  98.5870  28.6089 0004686  50.3462 309.8130 14.24057674178584"
         ),
         SatelliteElement(
-            noradID: 59051, name: "Meteor-M N2-4 气象云图", downlinkHz: 137_100_000,
+            noradID: 59051, name: "Meteor-M N2-4 气象云图", downlinkHz: 137_900_000,
             mode: .wfm, bandwidth: 140_000, kind: .digitalImage,
-            line1: "1 59051U 24039A   26335.50000000  .00000110  00000-0  62000-4 0  9998",
-            line2: "2 59051  98.6950 165.8400 0004850  94.1500 266.0100 14.22210840143502"
+            line1: "1 59051U 24039A   26337.28464593 -.00000007  00000+0  16564-4 0  9993",
+            line2: "2 59051  98.7271 294.6529 0007878  46.5165 313.6667 14.22445026143303"
         ),
         SatelliteElement(
             noradID: 27607, name: "SO-50 业余语音转发", downlinkHz: 436_795_000,
             mode: .nfm, bandwidth: 15_000, kind: .voice,
-            line1: "1 27607U 02058C   26335.50000000  .00000310  00000-0  43000-4 0  9993",
-            line2: "2 27607  64.5540 128.3100 0071200 214.6000 145.0200 14.76152100289107"
+            line1: "1 27607U 02058C   26336.98793234  .00000707  00000+0  10114-3 0  9995",
+            line2: "2 27607  64.5525 326.5968 0066414 231.1835 128.3331 14.83377452289491"
         ),
         SatelliteElement(
             noradID: 43017, name: "AO-91 业余语音转发", downlinkHz: 145_960_000,
             mode: .nfm, bandwidth: 15_000, kind: .voice,
-            line1: "1 43017U 17073E   26335.50000000  .00004200  00000-0  18000-3 0  9996",
-            line2: "2 43017  97.6410  54.2100 0145200 301.4000  57.5200 15.14210500491201"
+            line1: "1 43017U 17073E   26337.09046158  .00005173  00000+0  21444-3 0  9990",
+            line2: "2 43017  97.4438 200.8545 0145712 103.9270 257.8218 15.15058830490943"
         ),
         SatelliteElement(
             noradID: 44909, name: "RS-44 业余单边带卫星", downlinkHz: 435_640_000,
             mode: .usb, bandwidth: 2_700, kind: .voice,
-            line1: "1 44909U 19096E   26335.50000000  .00000035  00000-0  31000-4 0  9992",
-            line2: "2 44909  82.5210 291.1500 0216400 152.3000 209.4100 12.79712400324109"
+            line1: "1 44909U 19096E   26337.10869384  .00000010  00000+0 -12529-4 0  9995",
+            line2: "2 44909  82.5220 227.4481 0218420 109.3137 253.1725 12.79750360323953"
         ),
     ]
 
@@ -466,16 +475,34 @@ public enum SatellitePropagator {
 
     // MARK: - Live CelesTrak TLE Update
 
+    /// Downloads current 3-line TLEs from CelesTrak (one integer CATNR per query) and returns raw combined TLE text.
+    public static func fetchTLEText(for noradIDs: [Int]) async -> String {
+        await withTaskGroup(of: String?.self) { group in
+            for id in Set(noradIDs) {
+                group.addTask {
+                    guard let url = URL(string: "https://celestrak.org/NORAD/elements/gp.php?CATNR=\(id)&FORMAT=TLE") else {
+                        return nil
+                    }
+                    var request = URLRequest(url: url)
+                    request.timeoutInterval = 10
+                    guard let (data, _) = try? await URLSession.shared.data(for: request),
+                          let text = String(data: data, encoding: .utf8),
+                          text.contains("1 ") else { return nil }
+                    return text
+                }
+            }
+            var chunks: [String] = []
+            for await chunk in group {
+                if let chunk { chunks.append(chunk) }
+            }
+            return chunks.joined(separator: "\n")
+        }
+    }
+
     /// Downloads current 3-line TLEs from CelesTrak for the given catalog and returns updated elements.
     public static func fetchUpdatedCatalog(from current: [SatelliteElement]) async throws -> [SatelliteElement] {
-        let ids = current.map { String($0.noradID) }.joined(separator: ",")
-        guard let url = URL(string: "https://celestrak.org/NORAD/elements/gp.php?CATNR=\(ids)&FORMAT=tle") else {
-            return current
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 12
-        let (data, _) = try await URLSession.shared.data(for: request)
-        guard let text = String(data: data, encoding: .utf8) else { return current }
+        let text = await fetchTLEText(for: current.map(\.noradID))
+        guard text.contains("1 ") else { return current }
         return applyTLEText(text, to: current)
     }
 
