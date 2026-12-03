@@ -7,6 +7,40 @@ struct InspectorView: View {
 
     var body: some View {
         @Bindable var radio = radio
+        VStack(spacing: 0) {
+            Picker("", selection: $radio.inspectorTab) {
+                Label("控制", systemImage: "slider.horizontal.3").tag(InspectorTab.controls)
+                Label("传图", systemImage: "photo").tag(InspectorTab.sstv)
+                Label("卫星", systemImage: "globe.asia.australia").tag(InspectorTab.satellite)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Theme.panel)
+
+            Divider()
+
+            switch radio.inspectorTab {
+            case .controls:
+                controlsForm
+            case .sstv:
+                SSTVPanelView()
+            case .satellite:
+                SatellitePanelView()
+            }
+        }
+        .alert("开启 Bias-T 供电？", isPresented: $confirmBiasTee) {
+            Button("开启", role: .destructive) { radio.biasTee = true }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("Bias-T 会通过天线接口输出 4.5 V 直流电，仅在连接有源天线或 LNA 时开启。普通拉杆天线不需要。")
+        }
+    }
+
+    @ViewBuilder
+    private var controlsForm: some View {
+        @Bindable var radio = radio
         Form {
             Section("设备") {
                 Picker("设备", selection: $radio.selectedDeviceIndex) {
@@ -191,12 +225,6 @@ struct InspectorView: View {
             }
         }
         .formStyle(.grouped)
-        .alert("开启 Bias-T 供电？", isPresented: $confirmBiasTee) {
-            Button("开启", role: .destructive) { radio.biasTee = true }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("Bias-T 会通过天线接口输出 4.5 V 直流电，仅在连接有源天线或 LNA 时开启。普通拉杆天线不需要。")
-        }
     }
 
     private var stepOptions: [Double] {

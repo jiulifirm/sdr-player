@@ -42,7 +42,7 @@ struct ContentView: View {
                 if radio.showInspector {
                     Divider()
                     InspectorView()
-                        .frame(width: 290)
+                        .frame(width: 332)
                 }
             }
             Divider()

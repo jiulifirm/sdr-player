@@ -1,18 +1,69 @@
 import Foundation
 
+/// Distinguishes voice channels from image/data downlinks so users know whether to listen or decode.
+public enum SignalKind: String, Codable, Sendable {
+    case voice
+    case sstv
+    case digitalImage
+    case telemetry
+
+    public var badge: String {
+        switch self {
+        case .voice: return "语音"
+        case .sstv: return "SSTV 传图"
+        case .digitalImage: return "数字云图"
+        case .telemetry: return "数据/信标"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .voice: return "speaker.wave.2.fill"
+        case .sstv: return "photo.fill"
+        case .digitalImage: return "globe.asia.australia.fill"
+        case .telemetry: return "dot.radiowaves.right"
+        }
+    }
+
+    /// Explanation shown above the spectrum when tuned to a non-voice channel.
+    public var hint: String? {
+        switch self {
+        case .voice:
+            return nil
+        case .sstv:
+            return "慢扫描电视（模拟音频传图）：右侧切到「传图」面板，收到同步头后会自动逐行画出彩色图像"
+        case .digitalImage:
+            return "数字气象云图码流（QPSK/BPSK，非语音广播，耳听类似白噪）：过境时可观察宽带频谱或录制原始 IQ 解码云图"
+        case .telemetry:
+            return "数字遥测 / 突发数据包信道（非人声广播）：可在瀑布图观察短促数据脉冲"
+        }
+    }
+}
+
 public struct ChannelPreset: Identifiable, Hashable, Sendable {
     public let name: String
     public let frequency: Double
     public let mode: DemodMode?
     public let bandwidth: Double?
+    public let kind: SignalKind
+    public let noradID: Int?
 
     public var id: String { "\(name)-\(frequency)" }
 
-    public init(_ name: String, _ frequency: Double, mode: DemodMode? = nil, bandwidth: Double? = nil) {
+    public init(
+        _ name: String,
+        _ frequency: Double,
+        mode: DemodMode? = nil,
+        bandwidth: Double? = nil,
+        kind: SignalKind = .voice,
+        noradID: Int? = nil
+    ) {
         self.name = name
         self.frequency = frequency
         self.mode = mode
         self.bandwidth = bandwidth
+        self.kind = kind
+        self.noradID = noradID
     }
 }
 
@@ -25,11 +76,13 @@ public struct BandPreset: Identifiable, Hashable, Sendable {
     public let mode: DemodMode
     public let bandwidth: Double
     public let step: Double
+    public let kind: SignalKind
     public let channels: [ChannelPreset]
 
     public init(
         _ id: String, _ name: String, low: Double, high: Double, default defaultFrequency: Double? = nil,
-        mode: DemodMode, bandwidth: Double? = nil, step: Double? = nil, channels: [ChannelPreset] = []
+        mode: DemodMode, bandwidth: Double? = nil, step: Double? = nil, kind: SignalKind = .voice,
+        channels: [ChannelPreset] = []
     ) {
         self.id = id
         self.name = name
@@ -39,6 +92,7 @@ public struct BandPreset: Identifiable, Hashable, Sendable {
         self.mode = mode
         self.bandwidth = bandwidth ?? mode.defaultBandwidth
         self.step = step ?? mode.defaultStep
+        self.kind = kind
         self.channels = channels
     }
 
@@ -93,31 +147,33 @@ public enum BandPlan {
         ]),
         BandGroup(id: "aviation", name: "航空", symbol: "airplane", category: .aviation, bands: [
             BandPreset("nav", "航空导航 VOR/ILS", low: 108 * MHz, high: 117.975 * MHz, default: 113 * MHz,
-                       mode: .am, bandwidth: 8 * kHz, step: 50 * kHz),
+                       mode: .am, bandwidth: 8 * kHz, step: 50 * kHz, kind: .telemetry),
             BandPreset("air", "民航甚高频", low: 118 * MHz, high: 137 * MHz, default: 121.5 * MHz,
                        mode: .am, bandwidth: 8 * kHz, step: 25 * kHz, channels: [
                            ChannelPreset("国际应急 121.5", 121.5 * MHz),
                        ]),
             BandPreset("adsb", "ADS-B 1090", low: 1088 * MHz, high: 1092 * MHz, default: 1090 * MHz,
-                       mode: .am, bandwidth: 20 * kHz, step: 100 * kHz),
+                       mode: .am, bandwidth: 20 * kHz, step: 100 * kHz, kind: .telemetry),
         ]),
         BandGroup(id: "marine", name: "航海", symbol: "ferry", category: .marine, bands: [
             BandPreset("marine", "海事甚高频", low: 156 * MHz, high: 162.025 * MHz, default: 156.8 * MHz,
                        mode: .nfm, bandwidth: 16 * kHz, step: 25 * kHz, channels: [
-                           ChannelPreset("16 频道 遇险呼叫", 156.8 * MHz),
-                           ChannelPreset("AIS 1", 161.975 * MHz),
-                           ChannelPreset("AIS 2", 162.025 * MHz),
+                           ChannelPreset("16 频道 遇险呼叫", 156.8 * MHz, kind: .voice),
+                           ChannelPreset("AIS 1 船舶识别", 161.975 * MHz, kind: .telemetry),
+                           ChannelPreset("AIS 2 船舶识别", 162.025 * MHz, kind: .telemetry),
                        ]),
         ]),
         BandGroup(id: "amateur", name: "业余无线电", symbol: "antenna.radiowaves.left.and.right", category: .amateur, bands: [
             BandPreset("ham160", "160m", low: 1.800 * MHz, high: 2.000 * MHz, default: 1.840 * MHz, mode: .lsb),
             BandPreset("ham80", "80m", low: 3.500 * MHz, high: 3.900 * MHz, default: 3.700 * MHz, mode: .lsb),
             BandPreset("ham40", "40m", low: 7.000 * MHz, high: 7.200 * MHz, default: 7.050 * MHz, mode: .lsb, channels: [
-                ChannelPreset("FT8 7.074", 7.074 * MHz, mode: .usb, bandwidth: 3_000),
+                ChannelPreset("FT8 7.074", 7.074 * MHz, mode: .usb, bandwidth: 3_000, kind: .telemetry),
+                ChannelPreset("40m SSTV 7.171", 7.171 * MHz, mode: .lsb, bandwidth: 3_000, kind: .sstv),
             ]),
             BandPreset("ham30", "30m", low: 10.100 * MHz, high: 10.150 * MHz, default: 10.120 * MHz, mode: .cw),
             BandPreset("ham20", "20m", low: 14.000 * MHz, high: 14.350 * MHz, default: 14.200 * MHz, mode: .usb, channels: [
-                ChannelPreset("FT8 14.074", 14.074 * MHz, mode: .usb, bandwidth: 3_000),
+                ChannelPreset("FT8 14.074", 14.074 * MHz, mode: .usb, bandwidth: 3_000, kind: .telemetry),
+                ChannelPreset("国际 SSTV 呼叫 14.230", 14.230 * MHz, mode: .usb, bandwidth: 3_000, kind: .sstv),
             ]),
             BandPreset("ham17", "17m", low: 18.068 * MHz, high: 18.168 * MHz, default: 18.130 * MHz, mode: .usb),
             BandPreset("ham15", "15m", low: 21.000 * MHz, high: 21.450 * MHz, default: 21.300 * MHz, mode: .usb),
@@ -126,30 +182,43 @@ public enum BandPlan {
             BandPreset("ham6", "6m", low: 50 * MHz, high: 54 * MHz, default: 50.150 * MHz, mode: .usb),
             BandPreset("ham2", "2m", low: 144 * MHz, high: 148 * MHz, default: 144.640 * MHz,
                        mode: .nfm, bandwidth: 12.5 * kHz, step: 12.5 * kHz, channels: [
-                           ChannelPreset("APRS 144.640", 144.640 * MHz),
+                           ChannelPreset("APRS 144.640", 144.640 * MHz, kind: .telemetry),
+                           ChannelPreset("2m SSTV 144.500", 144.500 * MHz, mode: .nfm, bandwidth: 15_000, kind: .sstv),
                        ]),
             BandPreset("ham70", "70cm", low: 430 * MHz, high: 440 * MHz, default: 438.500 * MHz,
                        mode: .nfm, bandwidth: 12.5 * kHz, step: 12.5 * kHz),
         ]),
         BandGroup(id: "satellite", name: "卫星", symbol: "globe.asia.australia", category: .satellite, bands: [
-            BandPreset("wxsat", "气象卫星 137 MHz", low: 137 * MHz, high: 138 * MHz, default: 137.9 * MHz,
-                       mode: .wfm, bandwidth: 140 * kHz, step: 5 * kHz, channels: [
-                           ChannelPreset("Meteor-M LRPT 137.900", 137.9 * MHz),
-                           ChannelPreset("Meteor-M LRPT 137.100", 137.1 * MHz),
+            BandPreset("iss", "国际空间站 ISS", low: 145.79 * MHz, high: 145.84 * MHz, default: 145.800 * MHz,
+                       mode: .nfm, bandwidth: 16 * kHz, step: 2.5 * kHz, kind: .sstv, channels: [
+                           ChannelPreset("ISS 太空传图 SSTV 145.800", 145.800 * MHz, mode: .nfm, bandwidth: 16 * kHz, kind: .sstv, noradID: 25544),
+                           ChannelPreset("ISS 宇航员语音 145.800", 145.800 * MHz, mode: .nfm, bandwidth: 15 * kHz, kind: .voice, noradID: 25544),
+                           ChannelPreset("ISS APRS 数传 145.825", 145.825 * MHz, mode: .nfm, bandwidth: 15 * kHz, kind: .telemetry, noradID: 25544),
                        ]),
-            BandPreset("iss", "国际空间站 ISS", low: 145.8 * MHz, high: 145.825 * MHz, default: 145.8 * MHz,
-                       mode: .nfm, bandwidth: 15 * kHz, step: 5 * kHz, channels: [
-                           ChannelPreset("ISS 语音 145.800", 145.800 * MHz),
-                           ChannelPreset("ISS APRS 145.825", 145.825 * MHz),
+            BandPreset("hamsat", "业余语音卫星 (V/U)", low: 145.85 * MHz, high: 438.0 * MHz, default: 436.795 * MHz,
+                       mode: .nfm, bandwidth: 15 * kHz, step: 2.5 * kHz, kind: .voice, channels: [
+                           ChannelPreset("SO-50 调频转发 436.795", 436.795 * MHz, mode: .nfm, bandwidth: 15 * kHz, kind: .voice, noradID: 27607),
+                           ChannelPreset("AO-91 调频转发 145.960", 145.960 * MHz, mode: .nfm, bandwidth: 15 * kHz, kind: .voice, noradID: 43017),
+                           ChannelPreset("PO-101 调频转发 145.900", 145.900 * MHz, mode: .nfm, bandwidth: 15 * kHz, kind: .voice, noradID: 43678),
+                           ChannelPreset("RS-44 线性转发 435.640", 435.640 * MHz, mode: .usb, bandwidth: 2.7 * kHz, kind: .voice, noradID: 44909),
                        ]),
-            BandPreset("hamsat", "业余卫星 435–438", low: 435 * MHz, high: 438 * MHz, default: 436.5 * MHz,
-                       mode: .nfm, bandwidth: 15 * kHz, step: 5 * kHz),
-            BandPreset("inmarsat", "Inmarsat L 波段", low: 1525 * MHz, high: 1559 * MHz, default: 1541.45 * MHz,
-                       mode: .usb, bandwidth: 3 * kHz, step: 1 * kHz),
+            BandPreset("wxsat", "极轨气象云图 137 MHz", low: 137 * MHz, high: 138 * MHz, default: 137.9 * MHz,
+                       mode: .wfm, bandwidth: 140 * kHz, step: 5 * kHz, kind: .digitalImage, channels: [
+                           ChannelPreset("Meteor-M N2-3 云图 137.900", 137.9 * MHz, kind: .digitalImage, noradID: 57166),
+                           ChannelPreset("Meteor-M N2-4 云图 137.100", 137.1 * MHz, kind: .digitalImage, noradID: 59051),
+                           ChannelPreset("ORBCOMM 数传 137.500", 137.5 * MHz, mode: .nfm, bandwidth: 15 * kHz, kind: .telemetry),
+                       ]),
+            BandPreset("geowx", "静止气象云图 1.69 GHz", low: 1670 * MHz, high: 1710 * MHz, default: 1692.14 * MHz,
+                       mode: .usb, bandwidth: 3 * kHz, step: 1 * kHz, kind: .digitalImage, channels: [
+                           ChannelPreset("GK-2A LRIT 云图 1692.14", 1692.14 * MHz, kind: .digitalImage),
+                           ChannelPreset("风云二号 S-VISSR 1687.5", 1687.5 * MHz, kind: .digitalImage),
+                       ]),
+            BandPreset("inmarsat", "海事卫星 Inmarsat", low: 1525 * MHz, high: 1559 * MHz, default: 1541.45 * MHz,
+                       mode: .usb, bandwidth: 3 * kHz, step: 1 * kHz, kind: .telemetry),
             BandPreset("iridium", "铱星 Iridium", low: 1616 * MHz, high: 1626.5 * MHz, default: 1626.27 * MHz,
-                       mode: .usb, bandwidth: 3 * kHz, step: 1 * kHz),
-            BandPreset("geowx", "静止气象卫星 1.69 GHz", low: 1670 * MHz, high: 1710 * MHz, default: 1692.14 * MHz,
-                       mode: .usb, bandwidth: 3 * kHz, step: 1 * kHz),
+                       mode: .usb, bandwidth: 25 * kHz, step: 5 * kHz, kind: .telemetry, channels: [
+                           ChannelPreset("铱星寻呼突发 1626.27", 1626.27 * MHz, mode: .usb, bandwidth: 25 * kHz, kind: .telemetry),
+                       ]),
         ]),
         BandGroup(id: "public", name: "民用 / ISM", symbol: "dot.radiowaves.left.and.right", category: .publicUse, bands: [
             BandPreset("cb", "CB 27 MHz", low: 26.965 * MHz, high: 27.405 * MHz, default: 27.185 * MHz,
@@ -157,7 +226,7 @@ public enum BandPlan {
             BandPreset("pmr", "公众对讲机 409 MHz", low: 409.75 * MHz, high: 409.9875 * MHz, default: 409.75 * MHz,
                        mode: .nfm, bandwidth: 12.5 * kHz, step: 12.5 * kHz),
             BandPreset("ism433", "ISM 433 MHz", low: 433.05 * MHz, high: 434.79 * MHz, default: 433.92 * MHz,
-                       mode: .am, bandwidth: 20 * kHz, step: 25 * kHz),
+                       mode: .am, bandwidth: 20 * kHz, step: 25 * kHz, kind: .telemetry),
             BandPreset("pmr446", "PMR446", low: 446.0 * MHz, high: 446.2 * MHz, default: 446.00625 * MHz,
                        mode: .nfm, bandwidth: 12.5 * kHz, step: 12.5 * kHz),
         ]),
@@ -169,8 +238,20 @@ public enum BandPlan {
         groups.first { $0.bands.contains(band) }
     }
 
-    /// The narrowest band containing `frequency`.
+    /// The narrowest band containing `frequency` (excluding wide cross-band presets like V/U hamsat).
     public static func band(containing frequency: Double) -> BandPreset? {
-        allBands.filter { $0.contains(frequency) }.min { ($0.high - $0.low) < ($1.high - $1.low) }
+        allBands
+            .filter { $0.id != "hamsat" && $0.contains(frequency) }
+            .min { ($0.high - $0.low) < ($1.high - $1.low) }
+    }
+
+    /// Signal kind for an exact channel match, falling back to the containing band's kind.
+    public static func signalKind(at frequency: Double) -> SignalKind {
+        for band in allBands {
+            if let ch = band.channels.first(where: { abs($0.frequency - frequency) < 2_500 }) {
+                return ch.kind
+            }
+        }
+        return band(containing: frequency)?.kind ?? .voice
     }
 }

@@ -9,26 +9,34 @@ enum WindowSnapshot {
               let view = window.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
-        if let mtk = findMetalView(in: view), let image = WaterfallRenderer.current?.renderImage(scale: 2),
+        if let mtk = findView(containing: "MTKView", in: view), let image = WaterfallRenderer.current?.renderImage(scale: 2),
            let context = NSGraphicsContext(bitmapImageRep: rep) {
-            let frame = mtk.convert(mtk.bounds, to: view)
-            let rect = view.isFlipped
-                ? NSRect(x: frame.minX, y: view.bounds.height - frame.maxY, width: frame.width, height: frame.height)
-                : frame
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = context
-            context.cgContext.draw(image, in: rect)
-            NSGraphicsContext.restoreGraphicsState()
+            drawOverlay(image, over: mtk, in: view, context: context)
+        }
+        if let scn = findView(containing: "SCNView", in: view), let globeImg = GlobeCoordinator.current?.renderSnapshot(scale: 2),
+           let context = NSGraphicsContext(bitmapImageRep: rep) {
+            drawOverlay(globeImg, over: scn, in: view, context: context)
         }
         if let png = rep.representation(using: .png, properties: [:]) {
             try? png.write(to: url)
         }
     }
 
-    private static func findMetalView(in view: NSView) -> NSView? {
-        if String(describing: type(of: view)).contains("MTKView") { return view }
+    private static func drawOverlay(_ image: CGImage, over subview: NSView, in root: NSView, context: NSGraphicsContext) {
+        let frame = subview.convert(subview.bounds, to: root)
+        let rect = root.isFlipped
+            ? NSRect(x: frame.minX, y: root.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+            : frame
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.cgContext.draw(image, in: rect)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private static func findView(containing typeSubstring: String, in view: NSView) -> NSView? {
+        if String(describing: type(of: view)).contains(typeSubstring) { return view }
         for sub in view.subviews {
-            if let found = findMetalView(in: sub) { return found }
+            if let found = findView(containing: typeSubstring, in: sub) { return found }
         }
         return nil
     }
@@ -219,6 +227,35 @@ final class UITestRunner {
         let iqSize = iq.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int } ?? 0
         check(iqSize > 3_000_000, "IQ 录制 \(iq?.lastPathComponent ?? "-")（\(iqSize / 1_000_000) MB）")
         for url in [wav, iq].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
+
+        section("卫星分类、过境预报与 SSTV 太空传图")
+        radio.apply(band: band("iss"))
+        await wait(0.8)
+        check(radio.currentSignalKind == .sstv && radio.inspectorTab == .sstv, "点击 ISS 自动切至「传图」面板并识别为 SSTV 制式")
+        radio.startSSTVDemo(mode: .robot36)
+        await wait(6.0)
+        check((radio.sstvFrame?.completedLines ?? 0) >= 60,
+              "SSTV 太空测试图实时解码：已画出 \(radio.sstvFrame?.completedLines ?? 0)/240 行")
+        shot("08_sstv_space_decode")
+        if let savedPng = radio.saveSSTVImage() {
+            let sz = (try? FileManager.default.attributesOfItem(atPath: savedPng.path)[.size] as? Int) ?? 0
+            check(sz > 5_000, "SSTV 导出 PNG 成功（\(sz / 1024) KB）")
+            try? FileManager.default.removeItem(at: savedPng)
+            radio.clearSSTV()
+        } else {
+            check(false, "SSTV 导出 PNG 失败")
+        }
+
+        radio.apply(band: band("wxsat"))
+        await wait(1.2)
+        check(radio.currentSignalKind == .digitalImage && radio.inspectorTab == .satellite,
+              "点击 137 MHz 气象卫星自动切至「卫星」面板并提示数字云图码流")
+        check(!radio.upcomingPasses.isEmpty, "卫星面板已生成 \(radio.upcomingPasses.count) 条未来 24 小时过境预报")
+        check(radio.currentOrbitTrack.count >= 48, "3D 地球仪已计算 \(radio.currentOrbitTrack.count) 个三维轨道采样点")
+        shot("09_satellite_globe")
+        radio.inspectorTab = .controls
+        radio.apply(band: band("fm"))
+        await wait(0.8)
 
         section("采样率切换（自动重启设备）")
         radio.sampleRate = 1_440_000

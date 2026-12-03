@@ -7,7 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when launched as a bare SwiftPM executable (not from a .app bundle).
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        if !CommandLine.arguments.contains("--ui-test") {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         if CommandLine.arguments.contains("--muted") {
             RadioController.shared.muted = true
         }

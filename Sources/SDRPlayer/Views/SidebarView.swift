@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(RadioController.self) private var radio
-    @ViewState private var expanded: Set<String> = ["broadcast", "amateur", "bookmarks"]
+    @ViewState private var expanded: Set<String> = ["broadcast", "amateur", "satellite", "bookmarks"]
 
     var body: some View {
         List {
@@ -45,18 +45,25 @@ struct SidebarView: View {
                 Section(isExpanded: binding(group.id)) {
                     ForEach(group.bands) { band in
                         BandRow(band: band, color: Theme.color(for: group.category),
+                                showKind: group.category == .satellite || band.kind != .voice,
                                 active: radio.currentBand?.id == band.id)
                             .contentShape(Rectangle())
                             .onTapGesture { radio.apply(band: band) }
                         ForEach(band.channels) { channel in
                             HStack(spacing: 6) {
-                                Image(systemName: "dot.radiowaves.right")
+                                Image(systemName: channel.kind.symbol)
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text(channel.name).font(.callout)
-                                Spacer()
+                                    .foregroundStyle(SignalKindBadge(kind: channel.kind).color)
+                                    .frame(width: 12)
+                                Text(channel.name)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                if group.category == .satellite || channel.kind != .voice {
+                                    SignalKindBadge(kind: channel.kind)
+                                }
                             }
-                            .padding(.leading, 16)
+                            .padding(.leading, 12)
                             .contentShape(Rectangle())
                             .onTapGesture { radio.apply(channel: channel, in: band) }
                         }
@@ -82,6 +89,7 @@ struct SidebarView: View {
 private struct BandRow: View {
     let band: BandPreset
     let color: Color
+    let showKind: Bool
     let active: Bool
 
     var body: some View {
@@ -92,16 +100,21 @@ private struct BandRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(band.name)
                     .font(.system(size: 13, weight: active ? .semibold : .regular))
+                    .lineLimit(1)
                 Text(rangeText)
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            Text(band.mode.rawValue)
-                .font(.system(size: 9, weight: .semibold))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(color.opacity(0.25)))
+            Spacer(minLength: 2)
+            if showKind {
+                SignalKindBadge(kind: band.kind)
+            } else {
+                Text(band.mode.rawValue)
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(color.opacity(0.25)))
+            }
         }
         .padding(.vertical, 1)
         .background(active ? Theme.accent.opacity(0.12) : Color.clear)

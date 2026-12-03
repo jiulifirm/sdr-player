@@ -281,6 +281,80 @@ do {
     check(idleRms < 0.06, String(format: "AM 空频道温和 AGC 底噪 RMS %.3f（< 0.06，不炸耳）", idleRms))
 }
 
+print("▶ SSTV 慢扫描图像编解码（VIS 自动识别 + 彩条像素还原）")
+for testMode in [SSTVMode.pd120, .martinM1, .robot36] {
+    let decoder = SSTVDecoder()
+    var detectedMode: SSTVMode?
+    var latestFrame: SSTVFrame?
+    decoder.onHeaderDetected = { detectedMode = $0 }
+    decoder.onProgress = { latestFrame = $0 }
+
+    let audio = SSTVTestSignal.synthesize(mode: testMode, sampleRate: 48_000, maxFrames: 6)
+    let chunk = 4_096
+    var i = 0
+    while i < audio.count {
+        decoder.feed(mono: Array(audio[i..<min(audio.count, i + chunk)]))
+        i += chunk
+    }
+    // Flush trailing frame margin with 25 ms silence
+    decoder.feed(mono: [Float](repeating: 0, count: 1_200))
+
+    check(detectedMode == testMode, "\(testMode.rawValue)：VIS 同步头自动识别（期望 \(testMode.visCode)）")
+    if let frame = latestFrame, frame.completedLines >= 4 {
+        let w = frame.width
+        let row = 2
+        func rgbAt(barIndex: Int) -> (Int, Int, Int) {
+            let x = (barIndex * w + w / 2) / 8
+            let o = (row * w + x) * 4
+            return (Int(frame.rgba[o]), Int(frame.rgba[o + 1]), Int(frame.rgba[o + 2]))
+        }
+        let white = rgbAt(barIndex: 0)
+        let green = rgbAt(barIndex: 3)
+        let red   = rgbAt(barIndex: 5)
+        let blue  = rgbAt(barIndex: 6)
+        let ok = white.0 > 190 && white.1 > 190 && white.2 > 190
+            && green.1 > 170 && green.0 < 100
+            && red.0 > 170 && red.1 < 100
+            && blue.2 > 170 && blue.0 < 100
+        check(ok, "\(testMode.rawValue)：彩条像素还原正确（白\(white) 绿\(green) 红\(red) 蓝\(blue)）")
+    } else {
+        check(false, "\(testMode.rawValue)：未解出足够图像行")
+    }
+}
+
+print("▶ SGP4 卫星过境预报与多普勒频移")
+do {
+    let station = GroundStation.presets[0] // 北京
+    let catalog = SatellitePropagator.defaultCatalog
+    let now = Date()
+    if let iss = catalog.first, let obs = SatellitePropagator.observe(iss, from: station, at: now) {
+        check(abs(obs.latitudeDeg) <= 53.0, String(format: "ISS 星下点纬度 %.1f°（倾角 ≤ 51.6°）", obs.latitudeDeg))
+        check(obs.rangeKm > 350 && obs.rangeKm < 14_000, String(format: "ISS 斜距 %.0f km", obs.rangeKm))
+    } else {
+        check(false, "ISS 轨道外推失败")
+    }
+    let passes = SatellitePropagator.predictPasses(for: catalog, station: station, from: now, hours: 24, minElevationDeg: 15)
+    check(passes.count >= 4, "未来 24 小时预报出 \(passes.count) 次 ≥15° 过境")
+    if let p = passes.first,
+       let aosObs = SatellitePropagator.observe(p.satellite, from: station, at: p.startTime),
+       let losObs = SatellitePropagator.observe(p.satellite, from: station, at: p.endTime) {
+        let fAOS = aosObs.dopplerOffsetHz(nominalHz: p.satellite.downlinkHz)
+        let fLOS = losObs.dopplerOffsetHz(nominalHz: p.satellite.downlinkHz)
+        check(fAOS > 800 && fLOS < -800,
+              String(format: "%@ 过境多普勒：入境 %+.0f Hz → 出境 %+.0f Hz", p.satellite.name, fAOS, fLOS))
+        let skyArc = SatellitePropagator.passSkyTrack(pass: p, station: station, steps: 20)
+        check(skyArc.count == 21, "天空雷达过境轨迹采样 \(skyArc.count) 点")
+    }
+    if let iss = catalog.first, let el = SatellitePropagator.orbitalParameters(for: iss) {
+        check(abs(el.inclinationDeg - 51.64) < 0.2 && el.periodMinutes > 90 && el.periodMinutes < 96,
+              String(format: "ISS 轨道六根数：倾角 %.2f°，周期 %.1f 分钟，高度 %.0f×%.0f km",
+                     el.inclinationDeg, el.periodMinutes, el.perigeeAltitudeKm, el.apogeeAltitudeKm))
+        let track = SatellitePropagator.orbitTrack(for: iss, around: now, samples: 48)
+        let fp = SatellitePropagator.footprintCircle(latitudeDeg: 30, longitudeDeg: 116, altitudeKm: 420, segments: 32)
+        check(track.count == 48 && fp.count == 33, "3D 地球仪轨道采样 \(track.count) 点，覆盖圈 \(fp.count) 点")
+    }
+}
+
 print(String(format: "\n用时 %.1f 秒", Date().timeIntervalSince(start)))
 
 // Optional hardware check: `sdr-selftest --device [MHz]` receives a real FM station for 4 seconds.

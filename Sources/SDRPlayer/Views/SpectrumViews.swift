@@ -11,6 +11,7 @@ struct SpectrumWaterfallView: View {
             let spectrumHeight = max(140, geo.size.height * 0.36)
             ZStack {
                 VStack(spacing: 0) {
+                    SignalHintBar()
                     SpectrumView()
                         .frame(height: spectrumHeight)
                     FrequencyAxis()
