@@ -326,12 +326,34 @@ struct EarthStageView: View {
                         .controlSize(.small)
                     Button("追星") { radio.focusGlobeOnSatellite() }
                         .controlSize(.small)
+                    Button(radio.watchdog?.isActive == true ? "停止蹲守" : "自动蹲守") {
+                        radio.togglePassWatchdog()
+                    }
+                    .controlSize(.small)
+                    .tint(radio.watchdog?.isActive == true ? Theme.accent : nil)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(Theme.panel)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.grid).frame(height: 1) }
+
+            if let dog = radio.watchdog, dog.isActive, !dog.statusBanner.isEmpty {
+                HStack(spacing: 8) {
+                    Text(dog.statusBanner)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.lcd)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("自动落盘：~/Music/sdr-player/saved_satellite_media")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Theme.display)
+                .overlay(alignment: .bottom) { Rectangle().fill(Theme.grid).frame(height: 1) }
+            }
 
             // Center 3D Earth Stage
             Group {

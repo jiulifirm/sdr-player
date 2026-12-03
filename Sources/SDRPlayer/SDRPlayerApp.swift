@@ -27,6 +27,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let runner = UITestRunner(folder: URL(fileURLWithPath: args[i + 1]))
             Task { await runner.run() }
         }
+        // Autonomous satellite pass watchdog: `--watch-passes <report.md> [--hours 15]`.
+        if let i = args.firstIndex(of: "--watch-passes"), args.count > i + 1 {
+            let reportURL = URL(fileURLWithPath: args[i + 1])
+            var hours = 15.0
+            if let hi = args.firstIndex(of: "--hours"), args.count > hi + 1, let parsed = Double(args[hi + 1]) {
+                hours = parsed
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                let rc = RadioController.shared
+                if let wuhu = GroundStation.presets.first(where: { $0.name == "芜湖" }) {
+                    rc.setGroundStation(wuhu)
+                }
+                rc.watchdog?.start(hours: hours, reportURL: reportURL, muteSpeaker: true)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

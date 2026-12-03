@@ -164,6 +164,12 @@ public enum SatellitePropagator {
             line1: "1 44909U 19096E   26337.10869384  .00000010  00000+0 -12529-4 0  9995",
             line2: "2 44909  82.5220 227.4481 0218420 109.3137 253.1725 12.79750360323953"
         ),
+        SatelliteElement(
+            noradID: 43678, name: "PO-101 (Diwata-2) 业余语音", downlinkHz: 437_500_000,
+            mode: .nfm, bandwidth: 15_000, kind: .voice,
+            line1: "1 43678U 18084H   26337.25959265  .00001689  00000+0  13733-3 0  9996",
+            line2: "2 43678  98.1182 180.9131 0011383 337.2073  22.8643 15.01001639441575"
+        ),
     ]
 
     // MARK: - Observation & Pass Prediction

@@ -199,6 +199,7 @@ final class RadioController {
     private let sstvBridge = SSTVBridge()
     private var sstvDemoTask: Task<Void, Never>?
     private var scanner: BandScanner?
+    private(set) var watchdog: PassWatchdog?
     private var statsTimer: Timer?
     private var orbitTimer: Timer?
 
@@ -214,6 +215,9 @@ final class RadioController {
         loadBookmarks()
         loadCachedTLEs()
         scanner = BandScanner(radio: self)
+        let dog = PassWatchdog(radio: self)
+        watchdog = dog
+        let watchdogAudio = dog.audioBox
         let audio = audio
         let recorder = recorder
         let sstvBridge = sstvBridge
@@ -238,6 +242,7 @@ final class RadioController {
         engine.audioHandler = { samples in
             audio.write(samples)
             recorder.write(samples)
+            watchdogAudio.feed(interleavedStereo: samples)
             sstvBridge.feed(interleavedStereo: samples)
         }
         audio.volume = Float(volume)
@@ -336,8 +341,18 @@ final class RadioController {
     }
 
     func shutdown() {
+        watchdog?.stop()
         if isRunning { stop() }
         saveSettings()
+    }
+
+    func togglePassWatchdog() {
+        guard let dog = watchdog else { return }
+        if dog.isActive {
+            dog.stop()
+        } else {
+            dog.start(hours: 15.0)
+        }
     }
 
     private func restart() {
