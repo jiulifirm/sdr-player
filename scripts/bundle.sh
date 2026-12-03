@@ -1,20 +1,41 @@
 #!/usr/bin/env bash
-# Builds a release binary and wraps it into build/SDR Player.app
+# Builds a self-contained release bundle at build/SDR Player.app
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 VERSION="${VERSION:-0.1.0}"
 APP="build/SDR Player.app"
 
+if [[ ! -f Resources/AppIcon.icns ]]; then
+  echo "▶ Generating Resources/AppIcon.icns"
+  mkdir -p Resources
+  swift scripts/make_icon.swift Resources
+fi
+
 echo "▶ swift build -c release"
 swift build -c release --product sdr-player
 
 BIN="$(swift build -c release --show-bin-path)/sdr-player"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/sdr-player"
-if [[ -f Resources/AppIcon.icns ]]; then
-  cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+# Bundle librtlsdr and libusb so the .app runs standalone in /Applications without Homebrew path coupling.
+RTLSDR_ORIG="$(otool -L "$APP/Contents/MacOS/sdr-player" | awk '/librtlsdr/{print $1; exit}')"
+if [[ -n "$RTLSDR_ORIG" && -f "$RTLSDR_ORIG" ]]; then
+  cp -L "$RTLSDR_ORIG" "$APP/Contents/Frameworks/librtlsdr.0.dylib"
+  chmod 755 "$APP/Contents/Frameworks/librtlsdr.0.dylib"
+  install_name_tool -id "@executable_path/../Frameworks/librtlsdr.0.dylib" "$APP/Contents/Frameworks/librtlsdr.0.dylib"
+  install_name_tool -change "$RTLSDR_ORIG" "@executable_path/../Frameworks/librtlsdr.0.dylib" "$APP/Contents/MacOS/sdr-player"
+
+  LIBUSB_ORIG="$(otool -L "$APP/Contents/Frameworks/librtlsdr.0.dylib" | awk '/libusb/{print $1; exit}')"
+  if [[ -n "$LIBUSB_ORIG" && -f "$LIBUSB_ORIG" ]]; then
+    cp -L "$LIBUSB_ORIG" "$APP/Contents/Frameworks/libusb-1.0.0.dylib"
+    chmod 755 "$APP/Contents/Frameworks/libusb-1.0.0.dylib"
+    install_name_tool -id "@executable_path/../Frameworks/libusb-1.0.0.dylib" "$APP/Contents/Frameworks/libusb-1.0.0.dylib"
+    install_name_tool -change "$LIBUSB_ORIG" "@executable_path/../Frameworks/libusb-1.0.0.dylib" "$APP/Contents/Frameworks/librtlsdr.0.dylib"
+  fi
 fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -38,6 +59,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+for dylib in "$APP/Contents/Frameworks/"*.dylib; do
+  [[ -f "$dylib" ]] && codesign --force --sign - "$dylib" >/dev/null 2>&1 || true
+done
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 echo "✅ 已生成：$APP"
 echo "   运行：open \"$APP\"   安装：cp -R \"$APP\" /Applications/"
