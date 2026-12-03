@@ -1,0 +1,83 @@
+# SDR Player
+
+macOS 原生的**软件收音机**，专为 **RTL-SDR Blog V4** 设计，覆盖设备支持的全部频率：**0.5 MHz – 1766 MHz**。
+
+![SDR Player 截图](docs/screenshot.png)
+
+## 功能
+
+- **全频段**：0.5–28.8 MHz 短波（V4 内置上变频，驱动自动切换）+ 28.8–1766 MHz 甚高频/特高频
+- **解调模式**：WFM（立体声，19 kHz 导频锁相）、NFM（可滤除 CTCSS 亚音）、AM、USB、LSB、CW
+- **频谱 + 瀑布图**：Metal GPU 渲染；点击信号即可调谐；支持滚轮缩放与平移；叠加显示频段规划和书签
+- **收音机式频率显示**：鼠标悬停在某一位上滚动滚轮即可调谐，也可以直接输入 `98.2M`、`7074k`、`145.8`
+- **内置中国频段预设**：广播（中波、短波各米波段、调频）、BPM 授时、航空、航海、业余无线电（160 m – 70 cm）、卫星（Meteor、ISS、Inmarsat、铱星）、公众对讲机、ISM
+- **设备控制**：采样率、射频增益/自动增益、PPM 校正、Bias-T（开启前二次确认）
+- **静噪、S 表、书签、录音**：音频录为 WAV，原始 IQ 录为 `.cu8`
+
+## 安装与运行
+
+需要 macOS 14+、Apple Silicon 或 Intel Mac。只需 Xcode Command Line Tools，**不需要安装 Xcode**。
+
+```bash
+brew install librtlsdr pkgconf
+git clone https://github.com/jiulifirm/sdr-player.git
+cd sdr-player
+
+./scripts/bundle.sh                 # 生成 build/SDR Player.app
+open "build/SDR Player.app"         # 或 cp -R "build/SDR Player.app" /Applications/
+```
+
+开发时可以直接运行：`swift run -c release sdr-player`
+
+> 运行前请关闭 Gqrx、rtl_test 等其他占用 RTL-SDR 的程序。
+
+## 快捷键
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 开始 / 停止 | ⌘R |
+| 按步进调谐 | ⌘← / ⌘→（焦点在频谱上时直接按 ← / →） |
+| 切换模式 WFM / NFM / AM / USB / LSB / CW | ⌘1 – ⌘6 |
+| 放大 / 缩小频谱 | ⌘= / ⌘−，或 ⌘ + 滚轮，或触控板捏合 |
+| 收藏当前频率 | ⌘D |
+| 录制音频 | ⇧⌘R |
+| 静音 | ⌘M |
+
+频谱区鼠标操作：单击或拖动调谐，滚轮按步进调谐，⌘/⌥ + 滚轮缩放，触控板横向滑动平移。
+
+## 架构
+
+```
+RTL-SDR (librtlsdr 异步读取)
+  └─ u8 IQ ─▶ DSP 线程
+       ├─ FFT (vDSP, Blackman-Harris) ──────────────▶ 频谱 / Metal 瀑布图
+       └─ NCO 移频 ─ FIR 抽取 ─▶ 240 kHz 中频
+            ├─ WFM：鉴频 ─ 导频带通 + PLL ─ L±R ─ FIR↓5 ─ 50 µs 去加重 ─▶ 48 kHz 立体声
+            └─ 窄带：FIR↓5 信道滤波 ─▶ 48 kHz ─ NFM / AM(包络+AGC) / SSB·CW(复数带通+AGC)
+                                                     └─▶ AVAudioEngine
+```
+
+| 目录 | 内容 |
+| --- | --- |
+| `Sources/CRtlSdr` | librtlsdr C 模块映射（通过 pkg-config 查找） |
+| `Sources/SDRCore` | 设备封装、DSP 链、解调器、频段规划，不依赖 UI |
+| `Sources/SDRPlayer` | SwiftUI 界面、Metal 瀑布图、音频输出 |
+| `Sources/SDRSelfTest` | DSP 自测：用合成信号驱动完整接收链并校验输出 |
+
+## 测试
+
+```bash
+swift run -c release sdr-selftest              # 22 项 DSP 校验（滤波器、各解调模式、立体声分离度、频谱）
+swift run -c release sdr-selftest --device 98.2  # 加上真机接收测试
+```
+
+## 路线图
+
+- [ ] RDS 电台名 / 文字信息
+- [ ] 频段扫描器（自动停在有信号的频点）
+- [ ] ADS-B 航班解码、433 MHz 传感器解码
+- [ ] 卫星过境预报
+
+## 许可证
+
+[MIT](LICENSE)

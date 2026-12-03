@@ -1,0 +1,18 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install librtlsdr
+        run: brew install librtlsdr pkgconf
+      - name: Build
+        run: swift build -c release
+      - name: DSP self-test
+        run: swift run -c release sdr-selftest

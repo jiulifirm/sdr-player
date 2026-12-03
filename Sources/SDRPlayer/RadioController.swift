@@ -1,0 +1,483 @@
+import AppKit
+import Foundation
+import Observation
+import SDRCore
+
+struct Bookmark: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var frequency: Double
+    var mode: DemodMode
+    var bandwidth: Double
+}
+
+enum Palette: String, CaseIterable, Identifiable, Codable {
+    case classic = "经典"
+    case turbo = "Turbo"
+    case green = "夜视绿"
+    case gray = "灰度"
+    var id: String { rawValue }
+}
+
+/// UI-facing radio state. Lives on the main actor; forwards changes to `RadioEngine`.
+@MainActor
+@Observable
+final class RadioController {
+    static let shared = RadioController()
+
+    static let stepOptions: [Double] = [10, 50, 100, 500, 1_000, 5_000, 6_250, 8_330, 9_000, 10_000, 12_500, 25_000, 50_000, 100_000, 200_000]
+    static let fftOptions = [1024, 2048, 4096, 8192]
+
+    // MARK: Device
+    var devices: [SDRDeviceInfo] = []
+    var selectedDeviceIndex = 0
+    private(set) var isRunning = false
+    var errorMessage: String?
+    private(set) var tunerGains: [Int] = []
+    private(set) var tunerName = ""
+
+    var sampleRate: Double = 2_400_000 {
+        didSet { if sampleRate != oldValue && isRunning { restart() } }
+    }
+    var autoGain = false {
+        didSet { engine.setAutoGain(autoGain, manualGain: gainTenthsDb) }
+    }
+    var gainTenthsDb = 364 {
+        didSet { if !autoGain { engine.setGain(tenthsDb: gainTenthsDb) } }
+    }
+    var ppm = 0 {
+        didSet { engine.setPPM(ppm) }
+    }
+    var biasTee = false {
+        didSet { engine.setBiasTee(biasTee) }
+    }
+
+    // MARK: Tuning
+    private(set) var tunedFrequency: Double = 98_200_000
+    private(set) var centerFrequency: Double = 97_900_000
+    var mode: DemodMode = .wfm {
+        didSet {
+            guard mode != oldValue else { return }
+            bandwidth = mode.defaultBandwidth
+            step = mode.defaultStep
+            pushConfig()
+        }
+    }
+    var bandwidth: Double = 200_000 {
+        didSet { pushConfig() }
+    }
+    var step: Double = 100_000
+
+    // MARK: Audio
+    var volume: Double = 0.6 {
+        didSet { audio.volume = Float(volume) }
+    }
+    var muted = false {
+        didSet { audio.muted = muted }
+    }
+    var squelchEnabled = false {
+        didSet { pushConfig() }
+    }
+    var squelchLevel: Double = -50 {
+        didSet { pushConfig() }
+    }
+    var stereo = true {
+        didSet { pushConfig() }
+    }
+    var ctcssFilter = true {
+        didSet { pushConfig() }
+    }
+
+    // MARK: Display
+    var fftSize = 4096 {
+        didSet { pushConfig() }
+    }
+    var averaging: Double = 0.5 {
+        didSet { pushConfig() }
+    }
+    var minDb: Double = -90
+    var maxDb: Double = -30
+    var palette: Palette = .classic
+    var zoom: Double = 1
+    /// Centre of the visible span, relative to the hardware centre frequency.
+    var viewOffset: Double = 0
+    var hoverFrequency: Double?
+    var showSidebar = true
+    var showInspector = true
+
+    // MARK: Live stats
+    private(set) var levelDb: Double = -120
+    private(set) var squelchOpen = true
+    private(set) var stereoLocked = false
+    private(set) var dspLoad: Double = 0
+    private(set) var droppedBlocks = 0
+
+    // MARK: Recording
+    private(set) var isRecordingAudio = false
+    private(set) var isRecordingIQ = false
+    private(set) var recordingStarted: Date?
+    private(set) var lastRecordingURL: URL?
+
+    // MARK: Bookmarks
+    var bookmarks: [Bookmark] = [] {
+        didSet { saveBookmarks() }
+    }
+
+    let engine = RadioEngine()
+    let audio = AudioOutput()
+    private let recorder = RecorderBox()
+    private var statsTimer: Timer?
+
+    static let recordingsFolder = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("sdr-player", isDirectory: true)
+
+    private init() {
+        loadSettings()
+        loadBookmarks()
+        let audio = audio
+        let recorder = recorder
+        engine.audioHandler = { samples in
+            audio.write(samples)
+            recorder.write(samples)
+        }
+        audio.volume = Float(volume)
+        refreshDevices()
+    }
+
+    // MARK: - Derived
+
+    var currentBand: BandPreset? { BandPlan.band(containing: tunedFrequency) }
+
+    var visibleSpan: Double { sampleRate / zoom }
+
+    var visibleRange: ClosedRange<Double> {
+        let span = visibleSpan
+        let limit = (sampleRate - span) / 2
+        let offset = min(max(viewOffset, -limit), limit)
+        let mid = centerFrequency + offset
+        return (mid - span / 2)...(mid + span / 2)
+    }
+
+    var passbandRange: ClosedRange<Double> {
+        let pb = mode.passband(bandwidth: bandwidth)
+        return (tunedFrequency + pb.low)...(tunedFrequency + pb.high)
+    }
+
+    // MARK: - Device lifecycle
+
+    func refreshDevices() {
+        devices = RtlSdrDevice.enumerate()
+        if selectedDeviceIndex >= devices.count { selectedDeviceIndex = 0 }
+    }
+
+    func toggleRunning() {
+        isRunning ? stop() : start()
+    }
+
+    func start() {
+        refreshDevices()
+        guard !devices.isEmpty else {
+            errorMessage = SDRError.noDevice.errorDescription
+            return
+        }
+        do {
+            try audio.start()
+            var settings = DeviceSettings()
+            settings.sampleRate = sampleRate
+            settings.centerFrequency = centerFrequency
+            settings.autoGain = autoGain
+            settings.gainTenthsDb = gainTenthsDb
+            settings.ppm = ppm
+            settings.biasTee = biasTee
+            try engine.start(deviceIndex: selectedDeviceIndex, settings: settings, config: makeConfig())
+            tunerGains = engine.tunerGains
+            tunerName = engine.tunerName
+            if !tunerGains.isEmpty, !tunerGains.contains(gainTenthsDb) {
+                gainTenthsDb = tunerGains.min { abs($0 - gainTenthsDb) < abs($1 - gainTenthsDb) }!
+            }
+            isRunning = true
+            tune(to: tunedFrequency)
+            startStatsTimer()
+        } catch {
+            NSLog("sdr-player: start failed: \(error.localizedDescription)")
+            errorMessage = error.localizedDescription
+            engine.stop()
+            audio.stop()
+        }
+    }
+
+    func stop() {
+        stopAudioRecording()
+        stopIQRecording()
+        statsTimer?.invalidate()
+        statsTimer = nil
+        engine.stop()
+        audio.stop()
+        biasTee = false
+        isRunning = false
+        levelDb = -120
+        stereoLocked = false
+        saveSettings()
+    }
+
+    func shutdown() {
+        if isRunning { stop() }
+        saveSettings()
+    }
+
+    private func restart() {
+        stop()
+        start()
+    }
+
+    // MARK: - Tuning
+
+    func tune(to frequency: Double, snap: Bool = false) {
+        var f = min(max(frequency, RtlSdrDevice.minFrequency), RtlSdrDevice.maxFrequency)
+        if snap, step > 0 { f = (f / step).rounded() * step }
+        tunedFrequency = f
+
+        let pb = mode.passband(bandwidth: bandwidth)
+        let reach = max(abs(pb.low), abs(pb.high))
+        let usable = sampleRate / 2 - reach - sampleRate * 0.03
+        let offset = f - centerFrequency
+        let tooCloseToDC = abs(offset) < reach + 5_000
+        if abs(offset) > usable || tooCloseToDC {
+            // Re-centre the hardware so the station sits clear of the DC spike.
+            var newCenter = f + max(sampleRate / 8, reach + 20_000)
+            newCenter = min(max(newCenter, 250_000), RtlSdrDevice.maxFrequency)
+            centerFrequency = newCenter
+            engine.setCenterFrequency(newCenter)
+            viewOffset = zoom > 1 ? f - newCenter : 0
+        }
+        if zoom > 1, !visibleRange.contains(f) {
+            viewOffset = f - centerFrequency
+        }
+        pushConfig()
+    }
+
+    func nudge(_ steps: Int) {
+        tune(to: tunedFrequency + Double(steps) * step, snap: true)
+    }
+
+    func apply(band: BandPreset) {
+        mode = band.mode
+        bandwidth = band.bandwidth
+        step = band.step
+        tune(to: band.defaultFrequency)
+    }
+
+    func apply(channel: ChannelPreset, in band: BandPreset) {
+        mode = channel.mode ?? band.mode
+        bandwidth = channel.bandwidth ?? band.bandwidth
+        step = band.step
+        tune(to: channel.frequency)
+    }
+
+    func apply(bookmark: Bookmark) {
+        mode = bookmark.mode
+        bandwidth = bookmark.bandwidth
+        tune(to: bookmark.frequency)
+    }
+
+    func addBookmark() {
+        let name = "\(FrequencyFormat.short(tunedFrequency)) \(mode.rawValue)"
+        bookmarks.append(Bookmark(name: name, frequency: tunedFrequency, mode: mode, bandwidth: bandwidth))
+    }
+
+    func setZoom(_ newZoom: Double, anchor: Double? = nil) {
+        let clamped = min(max(newZoom, 1), 64)
+        let anchorFreq = anchor ?? tunedFrequency
+        let oldRange = visibleRange
+        let fraction = (anchorFreq - oldRange.lowerBound) / (oldRange.upperBound - oldRange.lowerBound)
+        zoom = clamped
+        let span = visibleSpan
+        let newLow = anchorFreq - fraction * span
+        viewOffset = clamped == 1 ? 0 : newLow + span / 2 - centerFrequency
+        let limit = (sampleRate - span) / 2
+        viewOffset = min(max(viewOffset, -limit), limit)
+    }
+
+    func pan(byFraction fraction: Double) {
+        let limit = (sampleRate - visibleSpan) / 2
+        viewOffset = min(max(viewOffset + fraction * visibleSpan, -limit), limit)
+    }
+
+    func autoRange() {
+        guard let frame = engine.spectrumStore.latestFrame() else { return }
+        let sorted = frame.db.sorted()
+        let floor = Double(sorted[sorted.count / 10])
+        let peak = Double(sorted[sorted.count - 1])
+        minDb = (floor - 8).rounded()
+        maxDb = max(peak + 6, minDb + 30).rounded()
+    }
+
+    // MARK: - Recording
+
+    func toggleAudioRecording() {
+        isRecordingAudio ? stopAudioRecording() : startAudioRecording()
+    }
+
+    func startAudioRecording() {
+        guard isRunning else { return }
+        let url = Self.recordingsFolder.appendingPathComponent("\(fileStem())_audio.wav")
+        do {
+            recorder.writer = try WAVWriter(url: url, sampleRate: 48_000, channels: 2)
+            isRecordingAudio = true
+            recordingStarted = Date()
+            lastRecordingURL = url
+        } catch {
+            errorMessage = "无法创建录音文件：\(error.localizedDescription)"
+        }
+    }
+
+    func stopAudioRecording() {
+        guard isRecordingAudio else { return }
+        recorder.writer?.close()
+        recorder.writer = nil
+        isRecordingAudio = false
+        if !isRecordingIQ { recordingStarted = nil }
+    }
+
+    func toggleIQRecording() {
+        isRecordingIQ ? stopIQRecording() : startIQRecording()
+    }
+
+    func startIQRecording() {
+        guard isRunning else { return }
+        let rate = Int(sampleRate / 1_000)
+        let url = Self.recordingsFolder.appendingPathComponent("\(fileStem())_\(rate)ksps_\(Int(centerFrequency))Hz.cu8")
+        do {
+            try engine.startIQRecording(to: url)
+            isRecordingIQ = true
+            recordingStarted = Date()
+            lastRecordingURL = url
+        } catch {
+            errorMessage = "无法创建 IQ 文件：\(error.localizedDescription)"
+        }
+    }
+
+    func stopIQRecording() {
+        guard isRecordingIQ else { return }
+        engine.stopIQRecording()
+        isRecordingIQ = false
+        if !isRecordingAudio { recordingStarted = nil }
+    }
+
+    func revealRecordings() {
+        try? FileManager.default.createDirectory(at: Self.recordingsFolder, withIntermediateDirectories: true)
+        if let url = lastRecordingURL {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            NSWorkspace.shared.open(Self.recordingsFolder)
+        }
+    }
+
+    private func fileStem() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let mhz = String(format: "%.4fMHz", tunedFrequency / 1e6)
+        return "\(formatter.string(from: Date()))_\(mhz)_\(mode.rawValue)"
+    }
+
+    // MARK: - Engine sync
+
+    private func makeConfig() -> RadioConfig {
+        var c = RadioConfig()
+        c.mode = mode
+        c.bandwidth = bandwidth
+        c.centerFrequency = centerFrequency
+        c.offset = tunedFrequency - centerFrequency
+        c.squelchDb = squelchEnabled ? squelchLevel : nil
+        c.stereo = stereo
+        c.ctcssFilter = ctcssFilter
+        c.fftSize = fftSize
+        c.spectrumAveraging = Float(averaging)
+        return c
+    }
+
+    private func pushConfig() {
+        let c = makeConfig()
+        engine.updateConfig { $0 = c }
+    }
+
+    private func startStatsTimer() {
+        statsTimer?.invalidate()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollStats() }
+        }
+    }
+
+    private func pollStats() {
+        let s = engine.stats
+        levelDb = s.levelDb
+        squelchOpen = s.squelchOpen
+        stereoLocked = s.stereoLocked
+        dspLoad = s.dspLoad
+        droppedBlocks = engine.droppedBlockCount
+    }
+
+    // MARK: - Persistence
+
+    private let defaults = UserDefaults.standard
+
+    private func saveSettings() {
+        let d: [String: Any] = [
+            "tuned": tunedFrequency, "center": centerFrequency, "mode": mode.rawValue, "bandwidth": bandwidth,
+            "step": step, "sampleRate": sampleRate, "autoGain": autoGain, "gain": gainTenthsDb, "ppm": ppm,
+            "volume": volume, "squelchEnabled": squelchEnabled, "squelchLevel": squelchLevel, "stereo": stereo,
+            "ctcss": ctcssFilter, "fft": fftSize, "averaging": averaging, "minDb": minDb, "maxDb": maxDb,
+            "palette": palette.rawValue,
+        ]
+        defaults.set(d, forKey: "settings")
+    }
+
+    private func loadSettings() {
+        guard let d = defaults.dictionary(forKey: "settings") else { return }
+        if let v = d["mode"] as? String, let m = DemodMode(rawValue: v) { mode = m }
+        if let v = d["bandwidth"] as? Double { bandwidth = v }
+        if let v = d["step"] as? Double { step = v }
+        if let v = d["sampleRate"] as? Double, RadioPipeline.supportedSampleRates.contains(v) { sampleRate = v }
+        if let v = d["autoGain"] as? Bool { autoGain = v }
+        if let v = d["gain"] as? Int { gainTenthsDb = v }
+        if let v = d["ppm"] as? Int { ppm = v }
+        if let v = d["volume"] as? Double { volume = v }
+        if let v = d["squelchEnabled"] as? Bool { squelchEnabled = v }
+        if let v = d["squelchLevel"] as? Double { squelchLevel = v }
+        if let v = d["stereo"] as? Bool { stereo = v }
+        if let v = d["ctcss"] as? Bool { ctcssFilter = v }
+        if let v = d["fft"] as? Int, Self.fftOptions.contains(v) { fftSize = v }
+        if let v = d["averaging"] as? Double { averaging = v }
+        if let v = d["minDb"] as? Double { minDb = v }
+        if let v = d["maxDb"] as? Double { maxDb = v }
+        if let v = d["palette"] as? String, let p = Palette(rawValue: v) { palette = p }
+        if let v = d["center"] as? Double { centerFrequency = v }
+        if let v = d["tuned"] as? Double { tunedFrequency = v }
+    }
+
+    private func saveBookmarks() {
+        if let data = try? JSONEncoder().encode(bookmarks) { defaults.set(data, forKey: "bookmarks") }
+    }
+
+    private func loadBookmarks() {
+        if let data = defaults.data(forKey: "bookmarks"),
+           let list = try? JSONDecoder().decode([Bookmark].self, from: data) {
+            bookmarks = list
+        }
+    }
+}
+
+/// Holds the active WAV writer; written from the DSP thread.
+final class RecorderBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _writer: WAVWriter?
+
+    var writer: WAVWriter? {
+        get { lock.lock(); defer { lock.unlock() }; return _writer }
+        set { lock.lock(); _writer = newValue; lock.unlock() }
+    }
+
+    func write(_ samples: [Float]) {
+        writer?.write(interleaved: samples)
+    }
+}
