@@ -37,8 +37,22 @@ struct ContentView: View {
                         .frame(width: 240)
                     Divider()
                 }
-                SpectrumWaterfallView()
+                switch radio.workspaceLayout {
+                case .waterfall:
+                    SpectrumWaterfallView()
+                        .frame(minWidth: 480)
+                case .splitEarth:
+                    VSplitView {
+                        EarthStageView()
+                            .frame(minHeight: 260)
+                        SpectrumWaterfallView()
+                            .frame(minHeight: 220)
+                    }
                     .frame(minWidth: 480)
+                case .fullEarth:
+                    EarthStageView()
+                        .frame(minWidth: 480)
+                }
                 if radio.showInspector {
                     Divider()
                     InspectorView()

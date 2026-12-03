@@ -70,6 +70,23 @@ struct TopBar: View {
                     .frame(width: 90)
             }
 
+            HStack(spacing: 3) {
+                ForEach(WorkspaceLayout.allCases) { layout in
+                    let active = radio.workspaceLayout == layout
+                    Button {
+                        radio.workspaceLayout = layout
+                    } label: {
+                        Image(systemName: layout.symbol)
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 26, height: 24)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(active ? Theme.accent : Color.white.opacity(0.07)))
+                            .foregroundStyle(active ? .black : .primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("主舞台视图：\(layout.rawValue)")
+                }
+            }
+
             HStack(spacing: 4) {
                 Button { radio.showSidebar.toggle() } label: { Image(systemName: "sidebar.left") }
                     .help("显示/隐藏频段栏")

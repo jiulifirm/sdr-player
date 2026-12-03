@@ -20,6 +20,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/sdr-player"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+if [[ -d Resources/Earth ]]; then
+  cp -R Resources/Earth "$APP/Contents/Resources/Earth"
+fi
 
 # Bundle librtlsdr and libusb so the .app runs standalone in /Applications without Homebrew path coupling.
 RTLSDR_ORIG="$(otool -L "$APP/Contents/MacOS/sdr-player" | awk '/librtlsdr/{print $1; exit}')"

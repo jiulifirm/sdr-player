@@ -13,9 +13,12 @@ enum WindowSnapshot {
            let context = NSGraphicsContext(bitmapImageRep: rep) {
             drawOverlay(image, over: mtk, in: view, context: context)
         }
-        if let scn = findView(containing: "SCNView", in: view), let globeImg = GlobeCoordinator.current?.renderSnapshot(scale: 2),
-           let context = NSGraphicsContext(bitmapImageRep: rep) {
-            drawOverlay(globeImg, over: scn, in: view, context: context)
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            for scn in findAllSCNViews(in: view) {
+                if let globeImg = (scn.coordinator ?? GlobeCoordinator.current)?.renderSnapshot(scale: 2) {
+                    drawOverlay(globeImg, over: scn, in: view, context: context)
+                }
+            }
         }
         if let png = rep.representation(using: .png, properties: [:]) {
             try? png.write(to: url)
@@ -39,6 +42,17 @@ enum WindowSnapshot {
             if let found = findView(containing: typeSubstring, in: sub) { return found }
         }
         return nil
+    }
+
+    private static func findAllSCNViews(in view: NSView) -> [InteractiveSCNView] {
+        var out: [InteractiveSCNView] = []
+        if let scn = view as? InteractiveSCNView, !scn.isHidden, scn.bounds.width > 4, scn.bounds.height > 4 {
+            out.append(scn)
+        }
+        for sub in view.subviews {
+            out.append(contentsOf: findAllSCNViews(in: sub))
+        }
+        return out
     }
 }
 
@@ -253,11 +267,40 @@ final class UITestRunner {
         check(!radio.upcomingPasses.isEmpty, "卫星面板已生成 \(radio.upcomingPasses.count) 条未来 24 小时过境预报")
         check(radio.currentOrbitTrack.count >= 48, "3D 地球仪已计算 \(radio.currentOrbitTrack.count) 个三维轨道采样点")
         shot("09_satellite_globe")
-        radio.inspectorTab = .controls
+
+        // Full-stage WorldWind 4K PBR Globe & Split-stage Earth + Waterfall
+        radio.workspaceLayout = .fullEarth
+        radio.selectedSatelliteID = 25544
+        radio.focusGlobeOnStation()
+        await wait(1.5)
+        check(EarthAssets.image("earth_day.jpg") != nil && EarthAssets.image("earth_night.jpg") != nil,
+              "已加载内置 4K NASA Blue Marble 日间与 Black Marble 夜景贴图")
+        shot("10_full_worldwind_globe")
+
+        // Verify Flyover 3D Map engine mounts cleanly
+        radio.earthEngineMode = .flyoverMap
+        await wait(1.2)
+        check(radio.earthEngineMode == .flyoverMap, "已切换至 3D 实景街道级地图引擎")
+        radio.earthEngineMode = .worldWind
+
+        // Time-scrubbing +90 min preview in Split-stage (Earth + live FM Waterfall)
         radio.apply(band: band("fm"))
-        await wait(0.8)
+        radio.tune(to: 98_200_000)
+        radio.inspectorTab = .satellite
+        radio.selectedSatelliteID = 25544
+        radio.globeTimeOffsetMinutes = 90
+        radio.workspaceLayout = .splitEarth
+        radio.focusGlobeOnSatellite()
+        await wait(1.5)
+        shot("11_split_earth_waterfall")
+        radio.globeTimeOffsetMinutes = 0
+        radio.workspaceLayout = .waterfall
+        radio.inspectorTab = .controls
+        await wait(0.6)
 
         section("采样率切换（自动重启设备）")
+        radio.apply(band: band("fm"))
+        radio.tune(to: 98_200_000)
         radio.sampleRate = 1_440_000
         await wait(2.5)
         check(radio.isRunning && radio.engine.spectrumStore.latestFrame()?.sampleRate == 1_440_000, "1.44 MS/s 重启成功")

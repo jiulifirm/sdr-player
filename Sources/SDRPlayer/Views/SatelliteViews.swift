@@ -261,25 +261,28 @@ struct SatellitePanelView: View {
                     ZStack(alignment: .bottomLeading) {
                         GlobeView(
                             station: radio.groundStation,
-                            observation: radio.currentObservation,
-                            orbitTrack: radio.currentOrbitTrack,
-                            focusTrigger: radio.globeFocusTrigger
+                            satellites: radio.satellites,
+                            selectedSatelliteID: radio.selectedSatelliteID,
+                            simulatedDate: radio.simulatedGlobeDate,
+                            showClouds: radio.globeShowClouds,
+                            showAllSatellites: radio.globeShowAllSatellites,
+                            nightLightsBoost: radio.globeNightLightsBoost,
+                            focusTrigger: radio.globeFocusTrigger,
+                            onSelectSatellite: { sat in radio.selectedSatelliteID = sat.noradID }
                         )
                         .frame(height: 224)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.12)))
 
-                        HStack(spacing: 6) {
-                            HStack(spacing: 4) {
-                                Circle().fill(Color.green).frame(width: 6, height: 6)
-                                Text(radio.groundStation.name)
-                                Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                                Text("卫星/覆盖圈")
+                        HStack(spacing: 5) {
+                            Button {
+                                radio.workspaceLayout = (radio.workspaceLayout == .fullEarth) ? .waterfall : .fullEarth
+                            } label: {
+                                Label(radio.workspaceLayout == .fullEarth ? "收起大屏" : "展开大屏",
+                                      systemImage: "arrow.up.left.and.arrow.down.right")
                             }
-                            .font(.system(size: 9))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.black.opacity(0.65)))
+                            .controlSize(.mini)
+                            .tint(Theme.accent)
 
                             Spacer()
 

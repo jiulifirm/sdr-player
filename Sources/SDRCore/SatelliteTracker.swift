@@ -239,7 +239,6 @@ public enum SatellitePropagator {
             var riseAz = 0.0
             var bestDate = startDate
             var bestEl = -90.0
-            var bestAz = 0.0
             var prevObs: SatelliteObservation?
 
             while t <= endDate {
@@ -253,11 +252,9 @@ public enum SatellitePropagator {
                         riseAz = refinedAOS.azimuthDeg
                         bestDate = obs.date
                         bestEl = obs.elevationDeg
-                        bestAz = obs.azimuthDeg
                     } else if obs.elevationDeg > bestEl {
                         bestEl = obs.elevationDeg
                         bestDate = obs.date
-                        bestAz = obs.azimuthDeg
                     }
                 } else if inPass {
                     inPass = false
@@ -445,6 +442,26 @@ public enum SatellitePropagator {
             line1: line1,
             line2: line2
         )
+    }
+
+    /// Computes the astronomical sub-solar geodetic point `(latitudeDeg, longitudeDeg)` for a given UTC instant,
+    /// used to render the real-time day/night solar terminator and city night lights on the 3D globe.
+    public static func subsolarPoint(at date: Date = Date()) -> (latitudeDeg: Double, longitudeDeg: Double) {
+        let jd = julianDate(for: date)
+        let d = jd - 2_451_545.0
+        let meanLon = (280.460 + 0.9856474 * d).truncatingRemainder(dividingBy: 360)
+        let meanAnom = ((357.528 + 0.9856003 * d).truncatingRemainder(dividingBy: 360)) * .pi / 180
+        let eclipticLon = (meanLon + 1.915 * sin(meanAnom) + 0.020 * sin(2 * meanAnom)) * .pi / 180
+        let obliquity = (23.439 - 0.0000004 * d) * .pi / 180
+
+        let decl = asin(sin(obliquity) * sin(eclipticLon))
+        let ra = atan2(cos(obliquity) * sin(eclipticLon), cos(eclipticLon))
+        let gmst = gmstRadians(julianDate: jd)
+        var lonDeg = (ra - gmst) * 180 / .pi
+        lonDeg = lonDeg.truncatingRemainder(dividingBy: 360)
+        if lonDeg > 180 { lonDeg -= 360 }
+        if lonDeg < -180 { lonDeg += 360 }
+        return (decl * 180 / .pi, lonDeg)
     }
 
     // MARK: - Live CelesTrak TLE Update

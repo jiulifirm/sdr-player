@@ -139,7 +139,19 @@ final class RadioController {
     private(set) var isRunningSSTVDemo = false
     private(set) var lastSSTVImageURL: URL?
 
-    // MARK: Satellite Tracker & Doppler
+    // MARK: Satellite Tracker, 3D Globe & Doppler
+    var workspaceLayout: WorkspaceLayout = .waterfall
+    var earthEngineMode: EarthEngineMode = .worldWind
+    var globeShowClouds = true
+    var globeShowAllSatellites = true
+    var globeShowLabels = true
+    var globeNightLightsBoost: Double = 1.45
+    var globeTimeOffsetMinutes: Double = 0
+
+    var simulatedGlobeDate: Date {
+        Date().addingTimeInterval(globeTimeOffsetMinutes * 60.0)
+    }
+
     var groundStation: GroundStation = GroundStation.presets[0]
     var satellites: [SatelliteElement] = SatellitePropagator.defaultCatalog
     var selectedSatelliteID: Int = 25544 {

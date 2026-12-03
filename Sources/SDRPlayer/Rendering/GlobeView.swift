@@ -5,35 +5,93 @@ import SDRCore
 import simd
 import SwiftUI
 
-/// Interactive 3D Earth globe showing continents, ground station, 3D satellite orbit ribbon,
-/// live satellite position + nadir drop-line, and radio horizon footprint circle.
+/// NASA WorldWind-style 3D photorealistic globe:
+/// - 4K NASA Blue Marble daytime satellite imagery
+/// - 4K NASA Black Marble night-time city lights with real-time solar terminator & dusk scattering
+/// - 2K global topographic bump relief + global ocean specular sun-glint mask
+/// - Translucent global cloud shell + Rayleigh Fresnel atmospheric limb halo + 4K Milky Way starfield
+/// - Multi-satellite 3D constellation, elevated 3D orbital ribbon, nadir beam & horizon footprint circle
 struct GlobeView: NSViewRepresentable {
     let station: GroundStation
-    let observation: SatelliteObservation?
-    let orbitTrack: [OrbitTrackPoint]
+    let satellites: [SatelliteElement]
+    let selectedSatelliteID: Int
+    let simulatedDate: Date
+    let showClouds: Bool
+    let showAllSatellites: Bool
+    let nightLightsBoost: Double
     let focusTrigger: Int
+    var onSelectSatellite: ((SatelliteElement) -> Void)? = nil
 
     func makeCoordinator() -> GlobeCoordinator {
         GlobeCoordinator()
     }
 
-    func makeNSView(context: Context) -> SCNView {
-        let view = SCNView(frame: .zero)
+    func makeNSView(context: Context) -> InteractiveSCNView {
+        let view = InteractiveSCNView(frame: .zero)
         view.scene = context.coordinator.scene
         view.pointOfView = context.coordinator.cameraNode
         view.allowsCameraControl = true
+        view.defaultCameraController.interactionMode = .orbitTurntable
+        view.defaultCameraController.inertiaEnabled = true
         view.autoenablesDefaultLighting = false
-        view.backgroundColor = NSColor(calibratedRed: 0.03, green: 0.04, blue: 0.07, alpha: 1.0)
+        view.backgroundColor = .black
         view.antialiasingMode = .multisampling4X
-        context.coordinator.scnView = view
-        GlobeCoordinator.current = context.coordinator
-        context.coordinator.update(station: station, observation: observation, track: orbitTrack, focusTrigger: focusTrigger)
+        let coord = context.coordinator
+        view.onPickNode = { node in
+            coord.handlePick(node: node)
+        }
+        coord.scnView = view
+        view.coordinator = coord
+        GlobeCoordinator.current = coord
+        update(coord)
         return view
     }
 
-    func updateNSView(_ nsView: SCNView, context: Context) {
-        GlobeCoordinator.current = context.coordinator
-        context.coordinator.update(station: station, observation: observation, track: orbitTrack, focusTrigger: focusTrigger)
+    func updateNSView(_ nsView: InteractiveSCNView, context: Context) {
+        let coord = context.coordinator
+        nsView.coordinator = coord
+        GlobeCoordinator.current = coord
+        update(coord)
+    }
+
+    private func update(_ coord: GlobeCoordinator) {
+        coord.onSelectSatellite = onSelectSatellite
+        coord.update(
+            station: station,
+            satellites: satellites,
+            selectedID: selectedSatelliteID,
+            date: simulatedDate,
+            showClouds: showClouds,
+            showAllSatellites: showAllSatellites,
+            nightBoost: Float(nightLightsBoost),
+            focusTrigger: focusTrigger
+        )
+    }
+}
+
+/// Subclass of `SCNView` that distinguishes a quick click (satellite picking) from camera orbit drags.
+final class InteractiveSCNView: SCNView {
+    weak var coordinator: GlobeCoordinator?
+    var onPickNode: ((SCNNode) -> Void)?
+    private var downPoint: NSPoint = .zero
+
+    override func mouseDown(with event: NSEvent) {
+        downPoint = convert(event.locationInWindow, from: nil)
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        let upPoint = convert(event.locationInWindow, from: nil)
+        if hypot(upPoint.x - downPoint.x, upPoint.y - downPoint.y) < 5 {
+            let hits = hitTest(upPoint, options: [.boundingBoxOnly: false, .searchMode: SCNHitTestSearchMode.all.rawValue])
+            for hit in hits {
+                if hit.node.name?.hasPrefix("sat-") == true {
+                    onPickNode?(hit.node)
+                    break
+                }
+            }
+        }
     }
 }
 
@@ -44,155 +102,326 @@ final class GlobeCoordinator {
     let scene = SCNScene()
     let cameraNode = SCNNode()
     weak var scnView: SCNView?
+    var onSelectSatellite: ((SatelliteElement) -> Void)?
 
     private let earthNode = SCNNode()
+    private let earthMaterial = SCNMaterial()
+    private let cloudNode = SCNNode()
+    private let sunLightNode = SCNNode()
     private let stationNode = SCNNode()
-    private let satNode = SCNNode()
+    private let stationHaloNode = SCNNode()
+    private let pastOrbitNode = SCNNode()
+    private let futureOrbitNode = SCNNode()
     private let nadirNode = SCNNode()
-    private let orbitNode = SCNNode()
     private let footprintNode = SCNNode()
+    private let constellationRoot = SCNNode()
 
+    private var satNodes: [Int: SCNNode] = [:]
+    private var currentSatellites: [SatelliteElement] = []
     private var lastTrackKey = ""
-    private var lastFocusTrigger = -1
+    private var lastFocusTrigger = 0
 
     init() {
         setupScene()
     }
 
     private func setupScene() {
-        // Earth sphere with exact matching UV parametrization
-        earthNode.geometry = Self.makeUVSphere(radius: 1.0, latSteps: 48, lonSteps: 96)
-        let earthMat = SCNMaterial()
-        earthMat.diffuse.contents = EarthTexture.shared
-        earthMat.emission.contents = EarthTexture.emissionShared
-        earthMat.specular.contents = NSColor(white: 0.22, alpha: 1.0)
-        earthMat.shininess = 18
-        earthMat.fresnelExponent = 2.5
-        earthNode.geometry?.materials = [earthMat]
+        // 1. 4K Milky Way deep-space sky panorama
+        if let sky = EarthAssets.image("night_sky.png") {
+            scene.background.contents = sky
+            scene.background.intensity = 0.75
+        } else {
+            scene.background.contents = NSColor(calibratedRed: 0.01, green: 0.015, blue: 0.03, alpha: 1)
+        }
+
+        // 2. High-resolution Earth sphere (96 x 192 mesh for smooth horizon & bump tangents)
+        earthNode.geometry = Self.makeUVSphere(radius: 1.0, latSteps: 96, lonSteps: 192)
+        earthMaterial.lightingModel = .blinn
+        earthMaterial.diffuse.contents = EarthAssets.image("earth_day.jpg") ?? NSColor.systemBlue
+        earthMaterial.emission.contents = EarthAssets.image("earth_night.jpg") ?? NSColor.black
+        earthMaterial.specular.contents = EarthAssets.image("earth_water.png") ?? NSColor(white: 0.25, alpha: 1)
+        earthMaterial.ambientOcclusion.contents = EarthAssets.image("earth_bump.png") ?? NSColor.white
+        earthMaterial.shininess = 32
+        for prop in [earthMaterial.diffuse, earthMaterial.emission, earthMaterial.specular, earthMaterial.ambientOcclusion] {
+            prop.wrapS = .repeat
+            prop.wrapT = .clamp
+            prop.mipFilter = .linear
+            prop.minificationFilter = .linear
+            prop.magnificationFilter = .linear
+            prop.maxAnisotropy = 8
+        }
+
+        // Real-time astronomical solar terminator + topographic relief + city night lights + twilight Rayleigh band
+        earthMaterial.shaderModifiers = [
+            .surface: """
+            #pragma arguments
+            float sunX;
+            float sunY;
+            float sunZ;
+            float nightBoost;
+
+            #pragma body
+            float elev = _surface.ambientOcclusion;
+            _surface.ambientOcclusion = 1.0;
+            float2 grad = float2(dfdx(elev), dfdy(elev));
+            _surface.normal = normalize(_surface.normal + float3(-grad.x, grad.y, 0.0) * 2.2);
+
+            float3 worldN = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+            float3 sunDir = normalize(float3(sunX, sunY, sunZ));
+            float ndotl = dot(worldN, sunDir);
+            float dayFactor = smoothstep(-0.14, 0.20, ndotl);
+            float nightMask = smoothstep(0.08, -0.18, ndotl);
+            float twilight = exp(-pow(ndotl / 0.095, 2.0)) * 0.34;
+            float3 cities = _surface.emission.rgb * nightMask * nightBoost;
+            float3 sunsetTint = float3(1.0, 0.40, 0.12) * twilight * (_surface.diffuse.rgb + 0.15);
+            _surface.emission.rgb = cities + sunsetTint;
+            _surface.diffuse.rgb = _surface.diffuse.rgb * mix(0.20, 1.06, dayFactor);
+            _surface.specular.rgb *= smoothstep(0.0, 0.25, ndotl) * 0.65;
+            """
+        ]
+        earthMaterial.setValue(NSNumber(value: Float(0.5)), forKey: "sunX")
+        earthMaterial.setValue(NSNumber(value: Float(0.2)), forKey: "sunY")
+        earthMaterial.setValue(NSNumber(value: Float(0.8)), forKey: "sunZ")
+        earthMaterial.setValue(NSNumber(value: Float(1.45)), forKey: "nightBoost")
+        earthNode.geometry?.materials = [earthMaterial]
         scene.rootNode.addChildNode(earthNode)
 
-        // Subtle translucent atmosphere shell
-        let atmo = SCNNode(geometry: Self.makeUVSphere(radius: 1.022, latSteps: 32, lonSteps: 64))
+        // 3. Global cloud layer shell
+        cloudNode.geometry = Self.makeUVSphere(radius: 1.008, latSteps: 64, lonSteps: 128)
+        let cloudMat = SCNMaterial()
+        if let clouds = EarthAssets.image("earth_clouds.png") {
+            cloudMat.diffuse.contents = clouds
+            cloudMat.transparent.contents = clouds
+            cloudMat.transparencyMode = .aOne
+            cloudMat.transparency = 0.72
+            cloudMat.diffuse.wrapS = .repeat
+            cloudMat.diffuse.mipFilter = .linear
+            cloudMat.transparent.wrapS = .repeat
+            cloudMat.transparent.mipFilter = .linear
+        } else {
+            cloudMat.diffuse.contents = NSColor.clear
+        }
+        cloudMat.writesToDepthBuffer = false
+        cloudNode.geometry?.materials = [cloudMat]
+        cloudNode.renderingOrder = 2
+        scene.rootNode.addChildNode(cloudNode)
+
+        // 4. Rayleigh Fresnel atmospheric limb halo
+        let atmoNode = SCNNode(geometry: Self.makeUVSphere(radius: 1.028, latSteps: 48, lonSteps: 96))
         let atmoMat = SCNMaterial()
+        atmoMat.lightingModel = .constant
         atmoMat.diffuse.contents = NSColor.clear
-        atmoMat.emission.contents = NSColor(calibratedRed: 0.18, green: 0.55, blue: 0.95, alpha: 0.12)
-        atmoMat.transparent.contents = NSColor(white: 1.0, alpha: 0.14)
         atmoMat.blendMode = .add
-        atmoMat.isDoubleSided = false
-        atmo.geometry?.materials = [atmoMat]
-        scene.rootNode.addChildNode(atmo)
+        atmoMat.writesToDepthBuffer = false
+        atmoMat.shaderModifiers = [
+            .surface: """
+            #pragma body
+            float rim = 1.0 - saturate(dot(normalize(_surface.view), normalize(_surface.normal)));
+            float glow = pow(rim, 3.4) * 0.88;
+            _surface.diffuse = float4(0.0);
+            _surface.emission = float4(float3(0.26, 0.62, 1.0) * glow, glow);
+            """
+        ]
+        atmoNode.geometry?.materials = [atmoMat]
+        atmoNode.renderingOrder = 3
+        scene.rootNode.addChildNode(atmoNode)
 
-        // Station beacon (green)
-        let stSphere = SCNSphere(radius: 0.024)
+        // 5. Ground station beacon (emerald core + ring)
+        let stCore = SCNSphere(radius: 0.009)
         let stMat = SCNMaterial()
-        stMat.diffuse.contents = NSColor.systemGreen
-        stMat.emission.contents = NSColor(calibratedRed: 0.3, green: 1.0, blue: 0.6, alpha: 1.0)
-        stSphere.materials = [stMat]
-        stationNode.geometry = stSphere
+        stMat.lightingModel = .constant
+        stMat.diffuse.contents = NSColor(calibratedRed: 0.25, green: 1.0, blue: 0.65, alpha: 1)
+        stCore.materials = [stMat]
+        stationNode.geometry = stCore
+        stationNode.renderingOrder = 5
         scene.rootNode.addChildNode(stationNode)
+        stationHaloNode.renderingOrder = 5
+        scene.rootNode.addChildNode(stationHaloNode)
 
-        // Satellite marker (glowing amber orb)
-        let satSphere = SCNSphere(radius: 0.032)
-        let satMat = SCNMaterial()
-        satMat.diffuse.contents = NSColor.systemOrange
-        satMat.emission.contents = NSColor(calibratedRed: 1.0, green: 0.65, blue: 0.15, alpha: 1.0)
-        satSphere.materials = [satMat]
-        satNode.geometry = satSphere
-        scene.rootNode.addChildNode(satNode)
-
+        // 6. Orbit & constellation nodes
+        pastOrbitNode.renderingOrder = 4
+        futureOrbitNode.renderingOrder = 4
+        nadirNode.renderingOrder = 4
+        footprintNode.renderingOrder = 4
+        scene.rootNode.addChildNode(pastOrbitNode)
+        scene.rootNode.addChildNode(futureOrbitNode)
         scene.rootNode.addChildNode(nadirNode)
-        scene.rootNode.addChildNode(orbitNode)
         scene.rootNode.addChildNode(footprintNode)
+        scene.rootNode.addChildNode(constellationRoot)
 
-        // Lighting
+        // 7. Sun directional light + subtle ambient sky fill
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 520
-        ambient.light?.color = NSColor(calibratedRed: 0.75, green: 0.85, blue: 1.0, alpha: 1.0)
+        ambient.light?.intensity = 220
+        ambient.light?.color = NSColor(calibratedRed: 0.68, green: 0.78, blue: 1.0, alpha: 1.0)
         scene.rootNode.addChildNode(ambient)
 
-        let sun = SCNNode()
-        sun.light = SCNLight()
-        sun.light?.type = .directional
-        sun.light?.intensity = 780
-        sun.eulerAngles = SCNVector3(-0.4, 0.8, 0)
-        scene.rootNode.addChildNode(sun)
+        sunLightNode.light = SCNLight()
+        sunLightNode.light?.type = .directional
+        sunLightNode.light?.intensity = 1_150
+        sunLightNode.light?.color = NSColor(calibratedRed: 1.0, green: 0.98, blue: 0.94, alpha: 1.0)
+        scene.rootNode.addChildNode(sunLightNode)
 
-        // Camera
+        // 8. Camera initially framing East Asia / China with full atmospheric limb visible
         let cam = SCNCamera()
         cam.fieldOfView = 40
-        cam.zNear = 0.1
-        cam.zFar = 20
+        cam.zNear = 0.04
+        cam.zFar = 30
         cameraNode.camera = cam
-        aimCamera(latDeg: 30, lonDeg: 112, distance: 3.15)
+        aimCamera(latDeg: 30, lonDeg: 112, distance: 3.25)
         scene.rootNode.addChildNode(cameraNode)
     }
 
-    func update(station: GroundStation, observation: SatelliteObservation?, track: [OrbitTrackPoint], focusTrigger: Int) {
-        // 1. Ground station pin
-        let stPos = Self.latLonToXYZ(latDeg: station.latitude, lonDeg: station.longitude, radius: 1.006)
-        stationNode.simdPosition = stPos
+    func handlePick(node: SCNNode) {
+        guard let name = node.name, name.hasPrefix("sat-"),
+              let id = Int(name.dropFirst(4)),
+              let sat = currentSatellites.first(where: { $0.noradID == id }) else { return }
+        onSelectSatellite?(sat)
+    }
 
-        // 2. 3D Orbit ribbon (rebuild every ~30s or when satellite changes)
-        let trackKey = "\(track.first?.latitudeDeg ?? 0)-\(track.count)"
-        if trackKey != lastTrackKey, track.count >= 2 {
-            lastTrackKey = trackKey
-            let pts = track.map {
-                let r = Float(1.0 + max(120, $0.altitudeKm) / 6_378.135)
-                return Self.latLonToXYZ(latDeg: $0.latitudeDeg, lonDeg: $0.longitudeDeg, radius: r)
-            }
-            orbitNode.geometry = Self.makeRibbon(
-                points: pts, halfWidth: 0.011,
-                color: NSColor(calibratedRed: 0.35, green: 0.88, blue: 1.0, alpha: 0.88)
-            )
+    func update(
+        station: GroundStation,
+        satellites: [SatelliteElement],
+        selectedID: Int,
+        date: Date,
+        showClouds: Bool,
+        showAllSatellites: Bool,
+        nightBoost: Float,
+        focusTrigger: Int
+    ) {
+        currentSatellites = satellites
+        cloudNode.isHidden = !showClouds
+
+        // 1. Update astronomical Sun direction & shader uniforms
+        let subsolar = SatellitePropagator.subsolarPoint(at: date)
+        let sunDir = Self.latLonToXYZ(latDeg: subsolar.latitudeDeg, lonDeg: subsolar.longitudeDeg, radius: 1.0)
+        sunLightNode.simdPosition = sunDir * 8.0
+        sunLightNode.simdLook(at: .zero, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
+        earthMaterial.setValue(NSNumber(value: sunDir.x), forKey: "sunX")
+        earthMaterial.setValue(NSNumber(value: sunDir.y), forKey: "sunY")
+        earthMaterial.setValue(NSNumber(value: sunDir.z), forKey: "sunZ")
+        earthMaterial.setValue(NSNumber(value: nightBoost), forKey: "nightBoost")
+
+        // 2. Ground station beacon + compact surface target reticle
+        stationNode.simdPosition = Self.latLonToXYZ(latDeg: station.latitude, lonDeg: station.longitude, radius: 1.005)
+        let stRing = SatellitePropagator.footprintCircle(latitudeDeg: station.latitude, longitudeDeg: station.longitude, altitudeKm: 0.6, segments: 28)
+            .map { Self.latLonToXYZ(latDeg: $0.0, lonDeg: $0.1, radius: 1.003) }
+        stationHaloNode.geometry = Self.makeRibbon(
+            points: stRing, halfWidth: 0.0026,
+            color: NSColor(calibratedRed: 0.25, green: 1.0, blue: 0.65, alpha: 0.90)
+        )
+
+        // 3. Multi-satellite constellation markers
+        let visibleSats = showAllSatellites ? satellites : satellites.filter { $0.noradID == selectedID }
+        let activeIDs = Set(visibleSats.map(\.noradID))
+        for (id, node) in satNodes where !activeIDs.contains(id) {
+            node.removeFromParentNode()
+            satNodes.removeValue(forKey: id)
         }
 
-        // 3. Satellite live marker + nadir line + horizon footprint circle
-        if let obs = observation {
-            satNode.isHidden = false
+        var selectedObs: SatelliteObservation?
+        var selectedSat: SatelliteElement?
+
+        for sat in visibleSats {
+            guard let obs = SatellitePropagator.observe(sat, from: station, at: date) else { continue }
+            let isSelected = sat.noradID == selectedID
+            if isSelected {
+                selectedObs = obs
+                selectedSat = sat
+            }
+            let r = Float(1.0 + max(120, obs.altitudeKm) / 6_378.135)
+            let pos = Self.latLonToXYZ(latDeg: obs.latitudeDeg, lonDeg: obs.longitudeDeg, radius: r)
+
+            let node: SCNNode
+            if let existing = satNodes[sat.noradID] {
+                node = existing
+            } else {
+                node = SCNNode()
+                node.name = "sat-\(sat.noradID)"
+                node.renderingOrder = 6
+                constellationRoot.addChildNode(node)
+                satNodes[sat.noradID] = node
+            }
+            let radius: CGFloat = isSelected ? 0.022 : 0.013
+            let sphere = SCNSphere(radius: radius)
+            let mat = SCNMaterial()
+            mat.lightingModel = .constant
+            mat.diffuse.contents = isSelected
+                ? NSColor(calibratedRed: 1.0, green: 0.68, blue: 0.15, alpha: 1.0)
+                : NSColor(calibratedRed: 0.45, green: 0.88, blue: 1.0, alpha: 0.92)
+            sphere.materials = [mat]
+            node.geometry = sphere
+            node.simdPosition = pos
+        }
+
+        // 4. Selected satellite 3D orbit ribbon (past tail + future trajectory), nadir beam & horizon footprint
+        if let sat = selectedSat, let obs = selectedObs {
             nadirNode.isHidden = false
             footprintNode.isHidden = false
+            pastOrbitNode.isHidden = false
+            futureOrbitNode.isHidden = false
+
+            let timeBucket = Int(date.timeIntervalSince1970 / 20)
+            let key = "\(sat.noradID)-\(timeBucket)"
+            if key != lastTrackKey {
+                lastTrackKey = key
+                let pastPts = SatellitePropagator.orbitTrack(for: sat, around: date, pastMinutes: 25, futureMinutes: 0, samples: 28)
+                    .map { Self.latLonToXYZ(latDeg: $0.latitudeDeg, lonDeg: $0.longitudeDeg, radius: Float(1.0 + max(120, $0.altitudeKm) / 6_378.135)) }
+                let futurePts = SatellitePropagator.orbitTrack(for: sat, around: date, pastMinutes: 0, futureMinutes: 92, samples: 84)
+                    .map { Self.latLonToXYZ(latDeg: $0.latitudeDeg, lonDeg: $0.longitudeDeg, radius: Float(1.0 + max(120, $0.altitudeKm) / 6_378.135)) }
+
+                pastOrbitNode.geometry = Self.makeRibbon(
+                    points: pastPts, halfWidth: 0.0035,
+                    color: NSColor(calibratedRed: 0.35, green: 0.75, blue: 1.0, alpha: 0.40)
+                )
+                futureOrbitNode.geometry = Self.makeRibbon(
+                    points: futurePts, halfWidth: 0.0055,
+                    color: NSColor(calibratedRed: 0.35, green: 0.92, blue: 1.0, alpha: 0.92)
+                )
+            }
 
             let satRadius = Float(1.0 + max(120, obs.altitudeKm) / 6_378.135)
             let satPos = Self.latLonToXYZ(latDeg: obs.latitudeDeg, lonDeg: obs.longitudeDeg, radius: satRadius)
             let subPos = Self.latLonToXYZ(latDeg: obs.latitudeDeg, lonDeg: obs.longitudeDeg, radius: 1.002)
-            satNode.simdPosition = satPos
             nadirNode.geometry = Self.makeRibbon(
-                points: [subPos, satPos], halfWidth: 0.006,
-                color: NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.15, alpha: 0.85)
+                points: [subPos, satPos], halfWidth: 0.0035,
+                color: NSColor(calibratedRed: 1.0, green: 0.65, blue: 0.15, alpha: 0.90)
             )
 
-            let ringLatLon = SatellitePropagator.footprintCircle(
-                latitudeDeg: obs.latitudeDeg, longitudeDeg: obs.longitudeDeg, altitudeKm: obs.altitudeKm, segments: 64
-            )
-            let ringPts = ringLatLon.map { Self.latLonToXYZ(latDeg: $0.0, lonDeg: $0.1, radius: 1.005) }
-            let visible = obs.elevationDeg >= 0
-            let fpColor = visible
-                ? NSColor(calibratedRed: 0.35, green: 1.0, blue: 0.72, alpha: 0.92)
-                : NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.15, alpha: 0.72)
-            footprintNode.geometry = Self.makeRibbon(points: ringPts, halfWidth: 0.009, color: fpColor)
+            let ringPts = SatellitePropagator.footprintCircle(
+                latitudeDeg: obs.latitudeDeg, longitudeDeg: obs.longitudeDeg, altitudeKm: obs.altitudeKm, segments: 72
+            ).map { Self.latLonToXYZ(latDeg: $0.0, lonDeg: $0.1, radius: 1.004) }
+            let overhead = obs.elevationDeg >= 0
+            let fpColor = overhead
+                ? NSColor(calibratedRed: 0.30, green: 1.0, blue: 0.68, alpha: 0.95)
+                : NSColor(calibratedRed: 1.0, green: 0.62, blue: 0.18, alpha: 0.82)
+            footprintNode.geometry = Self.makeRibbon(points: ringPts, halfWidth: 0.005, color: fpColor)
 
             if focusTrigger != lastFocusTrigger {
                 lastFocusTrigger = focusTrigger
                 if focusTrigger > 0 {
-                    aimCamera(latDeg: obs.latitudeDeg * 0.65, lonDeg: obs.longitudeDeg, distance: 3.15)
-                } else {
-                    aimCamera(latDeg: station.latitude, lonDeg: station.longitude, distance: 3.15)
+                    aimCamera(latDeg: obs.latitudeDeg * 0.75, lonDeg: obs.longitudeDeg, distance: 3.25)
+                } else if focusTrigger < 0 {
+                    aimCamera(latDeg: station.latitude * 0.75, lonDeg: station.longitude, distance: 3.15)
                 }
             }
         } else {
-            satNode.isHidden = true
             nadirNode.isHidden = true
             footprintNode.isHidden = true
+            pastOrbitNode.isHidden = true
+            futureOrbitNode.isHidden = true
         }
     }
 
     private func aimCamera(latDeg: Double, lonDeg: Double, distance: Float) {
         let pos = Self.latLonToXYZ(latDeg: latDeg, lonDeg: lonDeg, radius: distance)
         let targetNode = scnView?.pointOfView ?? cameraNode
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0.45
         targetNode.simdPosition = pos
         targetNode.simdLook(at: .zero, up: SIMD3<Float>(0, 1, 0), localFront: SIMD3<Float>(0, 0, -1))
+        SCNTransaction.commit()
     }
 
     /// Offscreen snapshot of the 3D globe for automated UI test screenshots.
@@ -208,7 +437,7 @@ final class GlobeCoordinator {
         return img.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
-    // MARK: - Geometry Helpers
+    // MARK: - Geometry Builders
 
     static func latLonToXYZ(latDeg: Double, lonDeg: Double, radius: Float) -> SIMD3<Float> {
         let lat = Float(latDeg * .pi / 180)
@@ -221,15 +450,18 @@ final class GlobeCoordinator {
         )
     }
 
-    /// Custom UV sphere whose (u, v) matches `latLonToXYZ` exactly (`u = (lon+180)/360`, `v = (90-lat)/180`).
     private static func makeUVSphere(radius: Float, latSteps: Int, lonSteps: Int) -> SCNGeometry {
         var positions: [SIMD3<Float>] = []
         var normals: [SIMD3<Float>] = []
         var uvs: [SIMD2<Float>] = []
         var indices: [UInt32] = []
 
+        positions.reserveCapacity((latSteps + 1) * (lonSteps + 1))
+        normals.reserveCapacity((latSteps + 1) * (lonSteps + 1))
+        uvs.reserveCapacity((latSteps + 1) * (lonSteps + 1))
+
         for i in 0...latSteps {
-            let v = Float(i) / Float(latSteps)
+            let v = Float(i) / Float(latSteps) // Metal/SceneKit top-left texture origin: v=0 North Pole (+90°), v=1 South Pole (-90°)
             let latDeg = 90.0 - Double(v) * 180.0
             for j in 0...lonSteps {
                 let u = Float(j) / Float(lonSteps)
@@ -271,7 +503,6 @@ final class GlobeCoordinator {
         return SCNGeometry(sources: [posSource, normSource, uvSource], elements: [element])
     }
 
-    /// Builds a glowing double-sided 3D ribbon strip along `points`.
     private static func makeRibbon(points: [SIMD3<Float>], halfWidth: Float, color: NSColor) -> SCNGeometry {
         guard points.count >= 2 else { return SCNGeometry() }
         var verts: [SIMD3<Float>] = []
@@ -308,8 +539,8 @@ final class GlobeCoordinator {
         )
         let geo = SCNGeometry(sources: [src], elements: [elem])
         let mat = SCNMaterial()
+        mat.lightingModel = .constant
         mat.diffuse.contents = color
-        mat.emission.contents = color
         mat.isDoubleSided = true
         mat.writesToDepthBuffer = false
         geo.materials = [mat]
@@ -317,117 +548,27 @@ final class GlobeCoordinator {
     }
 }
 
-// MARK: - Procedural Equirectangular World Map Texture (Zero external asset files!)
+// MARK: - Bundled NASA Texture Locator
 
-private enum EarthTexture {
-    static let shared: NSImage = makeTexture(emissionOnly: false)
-    static let emissionShared: NSImage = makeTexture(emissionOnly: true)
+enum EarthAssets {
+    private static var cache: [String: NSImage] = [:]
 
-    /// Simplified world continent outlines `(lonDeg, latDeg)` for instant geographic orientation.
-    private static let continents: [[(Double, Double)]] = [
-        // Eurasia (including China, India, SE Asia, Europe)
-        [(-9,37),(-9,43),(-2,44),(-5,48),(2,51),(8,54),(10,58),(5,60),(12,65),(20,70),(30,71),(42,68),(60,70),(75,73),
-         (95,76),(115,74),(135,71),(160,69),(178,66),(162,59),(155,51),(142,53),(140,46),(135,43),(129,35),(126,37),
-         (122,40),(118,39),(122,37),(121,31),(122,29),(119,25),(114,22),(109,20),(106,16),(109,12),(105,9),(103,2),
-         (100,6),(98,16),(92,22),(88,22),(80,13),(77,8),(73,18),(68,24),(62,25),(56,27),(50,30),(48,29),(55,22),(59,20),
-         (44,12),(42,16),(34,28),(35,32),(36,36),(27,37),(26,40),(23,38),(20,40),(15,38),(13,45),(8,44),(5,43),(0,39),(-5,36)],
-        // Japan & Taiwan & Philippines & Indonesia islands
-        [(130,31),(131,34),(136,35),(140,36),(141,41),(145,44),(141,45),(139,40),(135,36),(130,33)],
-        [(120.2,22.0),(121.0,25.2),(122.0,24.8),(121.4,22.6)],
-        [(109,18.2),(110.5,20.0),(111.1,19.6),(109.7,18.2)], // Hainan
-        [(95,5),(104,-1),(106,-6),(99,-2)],
-        [(109,1),(117,6),(118,1),(114,-3),(110,-2)],
-        // Africa
-        [(-17,15),(-13,28),(-6,35),(10,37),(12,33),(25,32),(33,31),(40,18),(51,12),(49,5),(41,-2),(40,-11),(35,-20),
-         (32,-29),(26,-34),(18,-34),(15,-24),(12,-15),(13,-6),(9,4),(2,6),(-8,5),(-14,10)],
-        // Australia
-        [(114,-22),(122,-17),(131,-12),(136,-13),(142,-11),(146,-18),(153,-27),(150,-37),(141,-38),(135,-34),(129,-32),
-         (116,-34),(114,-27)],
-        // North America
-        [(-166,65),(-160,71),(-140,70),(-125,70),(-95,72),(-80,65),(-64,60),(-55,52),(-66,44),(-70,41),(-75,36),(-81,31),
-         (-81,25),(-83,29),(-90,29),(-97,26),(-96,19),(-89,21),(-87,18),(-83,10),(-79,9),(-85,11),(-92,15),(-105,20),
-         (-112,30),(-117,32),(-122,37),(-124,46),(-130,54),(-140,60),(-152,60),(-162,56),(-166,60)],
-        // South America
-        [(-78,9),(-72,12),(-62,10),(-50,1),(-35,-6),(-38,-14),(-41,-22),(-48,-27),(-54,-34),(-63,-41),(-67,-50),(-69,-55),
-         (-74,-52),(-73,-42),(-71,-30),(-70,-18),(-77,-12),(-81,-5),(-79,2)],
-        // Greenland & UK
-        [(-52,60),(-44,60),(-22,70),(-20,81),(-45,83),(-60,76),(-55,68)],
-        [(-6,50),(-5,58),(-2,58),(1,52),(-2,50)],
-    ]
-
-    private static func makeTexture(emissionOnly: Bool) -> NSImage {
-        let w = 1024, h = 512
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        )!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        let ctx = NSGraphicsContext.current!.cgContext
-
-        // Note: in NSBitmapImageRep CGContext, y=0 is bottom (South Pole, v=1) and y=h is top (North Pole, v=0)!
-        func pt(_ lon: Double, _ lat: Double) -> CGPoint {
-            CGPoint(x: (lon + 180.0) / 360.0 * Double(w), y: (lat + 90.0) / 180.0 * Double(h))
-        }
-
-        if emissionOnly {
-            ctx.setFillColor(CGColor(red: 0.01, green: 0.02, blue: 0.04, alpha: 1.0))
-            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        } else {
-            let cs = CGColorSpaceCreateDeviceRGB()
-            let ocean = [
-                CGColor(red: 0.04, green: 0.08, blue: 0.16, alpha: 1.0),
-                CGColor(red: 0.06, green: 0.14, blue: 0.25, alpha: 1.0),
-                CGColor(red: 0.04, green: 0.08, blue: 0.16, alpha: 1.0),
-            ] as CFArray
-            let grad = CGGradient(colorsSpace: cs, colors: ocean, locations: [0, 0.5, 1])!
-            ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: h), options: [])
-        }
-
-        // Graticule every 30°
-        ctx.setStrokeColor(emissionOnly
-            ? CGColor(red: 0.08, green: 0.18, blue: 0.28, alpha: 0.55)
-            : CGColor(red: 0.25, green: 0.50, blue: 0.75, alpha: 0.22))
-        ctx.setLineWidth(1.0)
-        for lon in stride(from: -150, through: 180, by: 30) {
-            ctx.move(to: pt(Double(lon), -85))
-            ctx.addLine(to: pt(Double(lon), 85))
-        }
-        for lat in stride(from: -60, through: 60, by: 30) {
-            ctx.move(to: pt(-180, Double(lat)))
-            ctx.addLine(to: pt(180, Double(lat)))
-        }
-        ctx.strokePath()
-
-        // Equator highlight
-        ctx.setStrokeColor(CGColor(red: 0.30, green: 0.70, blue: 0.85, alpha: emissionOnly ? 0.45 : 0.38))
-        ctx.setLineWidth(1.3)
-        ctx.move(to: pt(-180, 0)); ctx.addLine(to: pt(180, 0)); ctx.strokePath()
-
-        // Continents fill + glowing coastline
-        for poly in continents {
-            guard let first = poly.first else { continue }
-            let path = CGMutablePath()
-            path.move(to: pt(first.0, first.1))
-            for p in poly.dropFirst() { path.addLine(to: pt(p.0, p.1)) }
-            path.closeSubpath()
-
-            ctx.addPath(path)
-            if emissionOnly {
-                ctx.setFillColor(CGColor(red: 0.04, green: 0.11, blue: 0.13, alpha: 1.0))
-                ctx.setStrokeColor(CGColor(red: 0.28, green: 0.78, blue: 0.72, alpha: 0.75))
-            } else {
-                ctx.setFillColor(CGColor(red: 0.12, green: 0.27, blue: 0.26, alpha: 1.0))
-                ctx.setStrokeColor(CGColor(red: 0.42, green: 0.92, blue: 0.82, alpha: 0.90))
+    static func image(_ filename: String) -> NSImage? {
+        if let cached = cache[filename] { return cached }
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent("Earth/\(filename)"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources/Earth/\(filename)"),
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+                .appendingPathComponent("../../Resources/Earth/\(filename)"),
+            URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+                .appendingPathComponent("../../../Resources/Earth/\(filename)"),
+        ]
+        for case let url? in candidates where FileManager.default.fileExists(atPath: url.path) {
+            if let img = NSImage(contentsOf: url) {
+                cache[filename] = img
+                return img
             }
-            ctx.setLineWidth(1.4)
-            ctx.drawPath(using: .fillStroke)
         }
-
-        NSGraphicsContext.restoreGraphicsState()
-        let image = NSImage(size: NSSize(width: w, height: h))
-        image.addRepresentation(rep)
-        return image
+        return nil
     }
 }

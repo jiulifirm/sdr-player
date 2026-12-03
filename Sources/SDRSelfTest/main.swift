@@ -352,6 +352,9 @@ do {
         let track = SatellitePropagator.orbitTrack(for: iss, around: now, samples: 48)
         let fp = SatellitePropagator.footprintCircle(latitudeDeg: 30, longitudeDeg: 116, altitudeKm: 420, segments: 32)
         check(track.count == 48 && fp.count == 33, "3D 地球仪轨道采样 \(track.count) 点，覆盖圈 \(fp.count) 点")
+        let sun = SatellitePropagator.subsolarPoint(at: now)
+        check(abs(sun.latitudeDeg) <= 23.5 && abs(sun.longitudeDeg) <= 180,
+              String(format: "实时太阳直射点（晨昏线基准）：纬度 %+.1f°，经度 %+.1f°", sun.latitudeDeg, sun.longitudeDeg))
     }
 }
 
