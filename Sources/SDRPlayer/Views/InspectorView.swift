@@ -44,7 +44,42 @@ struct InspectorView: View {
                 .disabled(!radio.isRunning)
             }
 
-            Section("解调") {
+            Section("搜台与扫描") {
+                HStack(spacing: 6) {
+                    Button("⏮ 上台") { radio.seekPrevious() }
+                        .frame(maxWidth: .infinity)
+                    Button(radio.scanState.isActive ? "■ 停止" : "频段巡航") { radio.toggleScanPatrol() }
+                        .frame(maxWidth: .infinity)
+                        .tint(radio.scanState.isActive ? .orange : nil)
+                    Button("下台 ⏭") { radio.seekNext() }
+                        .frame(maxWidth: .infinity)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("搜台灵敏度 (SNR)")
+                        Spacer()
+                        Text(String(format: "+%.0f dB", radio.scanSensitivityDb))
+                            .font(.system(.body, design: .monospaced))
+                    }
+                    Slider(value: $radio.scanSensitivityDb, in: 5...25, step: 1)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("信号消失驻留")
+                        Spacer()
+                        Text(String(format: "%.0f 秒", radio.scanHoldSeconds))
+                            .font(.system(.body, design: .monospaced))
+                    }
+                    Slider(value: $radio.scanHoldSeconds, in: 1...10, step: 1)
+                }
+                if let text = radio.scanState.statusText ?? radio.scanNotice {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(radio.scanState.isActive ? Theme.accent : .secondary)
+                }
+            }
+
+            Section("解调与静噪") {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("带宽")
@@ -59,11 +94,30 @@ struct InspectorView: View {
                         Text(FrequencyFormat.bandwidth(step)).tag(step)
                     }
                 }
-                Toggle("静噪", isOn: $radio.squelchEnabled)
-                if radio.squelchEnabled {
+                Picker("静噪模式", selection: $radio.squelchMode) {
+                    ForEach(SquelchMode.allCases) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+                if radio.squelchMode == .auto {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("门限")
+                            Text("信噪比门限")
+                            Spacer()
+                            Text(String(format: "+%.0f dB", radio.squelchSNR))
+                                .font(.system(.body, design: .monospaced))
+                        }
+                        Slider(value: $radio.squelchSNR, in: 3...25, step: 1)
+                        if radio.isRunning {
+                            Text(String(format: "当前信噪比 %+.1f dB · %@", radio.snrDb, radio.squelchOpen ? "已开锁播放" : "空频道已静音"))
+                                .font(.caption)
+                                .foregroundStyle(radio.squelchOpen ? Theme.lcd : .secondary)
+                        }
+                    }
+                } else if radio.squelchMode == .manual {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("固定门限")
                             Spacer()
                             Text(String(format: "%.0f dBFS", radio.squelchLevel))
                                 .font(.system(.body, design: .monospaced))

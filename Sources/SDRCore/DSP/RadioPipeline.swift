@@ -9,8 +9,10 @@ public struct RadioConfig: Equatable, Sendable {
     public var centerFrequency: Double = 97_900_000
     /// Tuned frequency minus hardware centre frequency, in Hz.
     public var offset: Double = 300_000
-    /// Squelch threshold in dBFS; `nil` = squelch off.
+    /// Squelch threshold in dBFS; `nil` = manual dBFS squelch off.
     public var squelchDb: Double? = nil
+    /// Smart auto-squelch threshold in dB above the estimated channel noise floor; `nil` = off.
+    public var squelchSNR: Double? = nil
     public var stereo: Bool = true
     /// High-pass NFM audio at 300 Hz to remove CTCSS sub-tones.
     public var ctcssFilter: Bool = true
@@ -24,6 +26,8 @@ public struct RadioConfig: Equatable, Sendable {
 
 public struct RadioStats: Sendable {
     public var levelDb: Double = -120
+    public var noiseFloorDb: Double = -120
+    public var snrDb: Double = 0
     public var squelchOpen: Bool = true
     public var stereoLocked: Bool = false
     /// Fraction of real time spent in DSP (0.05 = 5 %).
@@ -79,6 +83,9 @@ public final class RadioPipeline: @unchecked Sendable {
     private let ssbShiftOut = FrequencyShifter()
 
     private var levelDb: Double = -120
+    private var noiseFloorDb: Double = -95
+    private var hasNoiseEstimate = false
+    private var channelNoiseRatio: Double = 0.01
     private var squelchOpen = true
     private var squelchHang = 0
 
@@ -157,6 +164,7 @@ public final class RadioPipeline: @unchecked Sendable {
         analyzer.averaging = config.spectrumAveraging
         if let frame = analyzer.feed(re: inputRe, im: inputIm, sampleRate: sampleRate) {
             spectrumStore.push(db: frame, centerFrequency: config.centerFrequency, sampleRate: sampleRate)
+            updateNoiseFloor(from: frame)
         }
 
         var shiftedRe = inputRe
@@ -180,8 +188,11 @@ public final class RadioPipeline: @unchecked Sendable {
 
         let elapsed = CFAbsoluteTimeGetCurrent() - start
         let blockDuration = Double(inputRe.count) / sampleRate
+        let snr = hasNoiseEstimate ? max(-20, levelDb - noiseFloorDb) : 0
         lock.lock()
         currentStats.levelDb = levelDb
+        currentStats.noiseFloorDb = noiseFloorDb
+        currentStats.snrDb = snr
         currentStats.squelchOpen = squelchOpen
         currentStats.stereoLocked = config.mode == .wfm && config.stereo && (stereoDecoder?.isLocked ?? false)
         currentStats.dspLoad = currentStats.dspLoad * 0.9 + (elapsed / blockDuration) * 0.1
@@ -200,6 +211,10 @@ public final class RadioPipeline: @unchecked Sendable {
         }
         if next.fftSize != analyzer.fftSize {
             analyzer = SpectrumAnalyzer(fftSize: next.fftSize)
+            hasNoiseEstimate = false
+        } else if abs(next.centerFrequency - config.centerFrequency) > 1 {
+            analyzer.resetSmoothing()
+            hasNoiseEstimate = false
         }
         config = next
         if needsRebuild { rebuild() }
@@ -215,10 +230,9 @@ public final class RadioPipeline: @unchecked Sendable {
         if mode == .wfm {
             let pass = bw / 2
             let stop = min(pass + 40_000, ifRate - pass)
-            stage1 = ComplexFIRDecimator(
-                taps: FIRDesign.lowpass(sampleRate: sampleRate, passEdge: pass, stopEdge: stop),
-                factor: stage1Factor
-            )
+            let taps1 = FIRDesign.lowpass(sampleRate: sampleRate, passEdge: pass, stopEdge: stop)
+            stage1 = ComplexFIRDecimator(taps: taps1, factor: stage1Factor)
+            channelNoiseRatio = Self.tapEnergy(taps1)
             stage2 = nil
             stereoDecoder = StereoDecoder(sampleRate: ifRate)
             let audioTaps = FIRDesign.lowpass(sampleRate: ifRate, passEdge: 15_000, stopEdge: 18_500)
@@ -239,10 +253,9 @@ public final class RadioPipeline: @unchecked Sendable {
             default: channelEdge = bw / 2
             }
             let stop = channelEdge + max(channelEdge * 0.4, 1_000)
-            stage2 = ComplexFIRDecimator(
-                taps: FIRDesign.lowpass(sampleRate: ifRate, passEdge: channelEdge, stopEdge: stop),
-                factor: 5
-            )
+            let taps2 = FIRDesign.lowpass(sampleRate: ifRate, passEdge: channelEdge, stopEdge: stop)
+            stage2 = ComplexFIRDecimator(taps: taps2, factor: 5)
+            channelNoiseRatio = Self.tapEnergy(taps2) / Double(stage1Factor)
             switch mode {
             case .nfm:
                 nfmLowpass = [
@@ -258,10 +271,9 @@ public final class RadioPipeline: @unchecked Sendable {
                 agc = AGC(sampleRate: audioRate)
             case .usb, .lsb, .cw:
                 let half = (passband.high - passband.low) / 2
-                ssbFilter = ComplexFIRDecimator(
-                    taps: FIRDesign.lowpass(sampleRate: audioRate, passEdge: half, stopEdge: half + 250),
-                    factor: 1
-                )
+                let taps3 = FIRDesign.lowpass(sampleRate: audioRate, passEdge: half, stopEdge: half + 250)
+                ssbFilter = ComplexFIRDecimator(taps: taps3, factor: 1)
+                channelNoiseRatio = Self.tapEnergy(taps3) / Double(stage1Factor * 5)
                 agc = AGC(sampleRate: audioRate)
             case .wfm:
                 break
@@ -314,6 +326,14 @@ public final class RadioPipeline: @unchecked Sendable {
             if config.ctcssFilter {
                 for i in nfmHighpass.indices { nfmHighpass[i].process(&audio) }
             }
+            // Soft de-hiss when squelch is manually disabled on an empty channel.
+            if config.squelchSNR == nil, config.squelchDb == nil, hasNoiseEstimate {
+                let snr = levelDb - noiseFloorDb
+                if snr < 6 {
+                    let g = Float(0.18 + 0.82 * max(0, min(1, (snr - 1) / 5)))
+                    for i in audio.indices { audio[i] *= g }
+                }
+            }
             return (audio, audio, power)
 
         case .am:
@@ -327,7 +347,8 @@ public final class RadioPipeline: @unchecked Sendable {
                 }
             }
             dcBlocker.process(&envelope)
-            agc.process(&envelope)
+            let noiseRms: Float = hasNoiseEstimate ? Float(pow(10, noiseFloorDb / 20)) * 0.65 : 0
+            agc.process(&envelope, noiseRms: noiseRms)
             return (envelope, envelope, power)
 
         case .usb, .lsb, .cw:
@@ -343,14 +364,57 @@ public final class RadioPipeline: @unchecked Sendable {
             ssbFilter!.process(re: r, im: q, outRe: &fr, outIm: &fi)
             let power = meanPower(fr, fi)
             ssbShiftOut.process(re: &fr, im: &fi, shiftHz: -(centre + pitch), sampleRate: audioRate)
-            agc.process(&fr)
+            let noiseRms: Float = hasNoiseEstimate ? Float(pow(10, noiseFloorDb / 20)) * 0.71 : 0
+            agc.process(&fr, noiseRms: noiseRms)
             return (fr, fr, power)
+        }
+    }
+
+    private func updateNoiseFloor(from frame: [Float]) {
+        let n = frame.count
+        guard n >= 64 else { return }
+        let lo = n / 10
+        let hi = n - lo
+        let dc = n / 2
+        var slice: [Float] = []
+        slice.reserveCapacity(hi - lo)
+        for i in lo..<hi where abs(i - dc) > 2 {
+            slice.append(frame[i])
+        }
+        guard !slice.isEmpty else { return }
+        slice.sort()
+        // 20th percentile ignores up to ~75% spectral occupancy; +0.9 dB corrects its bias vs the mean.
+        let p20 = Double(slice[slice.count / 5]) + 0.9
+        let fftBinRatio = SpectrumAnalyzer.windowENBW / Double(n)
+        let estimate = p20 + 10 * log10(max(channelNoiseRatio, 1e-12) / fftBinRatio)
+        if hasNoiseEstimate {
+            noiseFloorDb = noiseFloorDb * 0.75 + estimate * 0.25
+        } else {
+            noiseFloorDb = estimate
+            hasNoiseEstimate = true
         }
     }
 
     private func updateSquelch(power: Float, samples: Int) {
         let db = 10 * log10(Double(power) + 1e-20)
-        levelDb = levelDb * 0.7 + db * 0.3
+        levelDb = levelDb * 0.65 + db * 0.35
+
+        if let snrThreshold = config.squelchSNR {
+            guard hasNoiseEstimate else {
+                squelchOpen = false
+                return
+            }
+            let snr = levelDb - noiseFloorDb
+            if snr >= snrThreshold {
+                squelchOpen = true
+                squelchHang = Int(Self.audioRate * 0.30)
+            } else if snr < snrThreshold - 2.5 {
+                squelchHang -= samples
+                if squelchHang <= 0 { squelchOpen = false }
+            }
+            return
+        }
+
         guard let threshold = config.squelchDb else {
             squelchOpen = true
             return
@@ -362,6 +426,12 @@ public final class RadioPipeline: @unchecked Sendable {
             squelchHang -= samples
             if squelchHang <= 0 { squelchOpen = false }
         }
+    }
+
+    private static func tapEnergy(_ taps: [Float]) -> Double {
+        var sum: Float = 0
+        vDSP_svesq(taps, 1, &sum, vDSP_Length(taps.count))
+        return Double(sum)
     }
 
     private func meanPower(_ r: [Float], _ q: [Float]) -> Float {

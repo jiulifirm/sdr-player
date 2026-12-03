@@ -26,6 +26,21 @@ struct StatusBar: View {
                     .padding(.vertical, 2)
                     .background(Capsule().fill(radio.stereoLocked ? Color.red.opacity(0.8) : Color.gray.opacity(0.35)))
             }
+            if radio.isRunning && radio.squelchMode != .off && !radio.squelchOpen && !radio.scanState.isActive {
+                Text("静噪待机（无信号已静音）")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.orange)
+            }
+            if let scanText = radio.scanState.statusText ?? radio.scanNotice {
+                HStack(spacing: 4) {
+                    if radio.scanState.isActive {
+                        Circle().fill(Theme.accent).frame(width: 7, height: 7)
+                    }
+                    Text(scanText)
+                        .foregroundStyle(radio.scanState.isActive ? Theme.accent : Theme.lcd)
+                        .lineLimit(1)
+                }
+            }
             if radio.isOverloaded {
                 Label(String(format: "过载 %.1f%%，请降低射频增益", radio.clipping * 100), systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)

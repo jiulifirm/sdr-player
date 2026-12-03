@@ -10,9 +10,11 @@ macOS 原生的**软件收音机**，专为 **RTL-SDR Blog V4** 设计，覆盖�
 - **解调模式**：WFM（立体声，19 kHz 导频锁相）、NFM（可滤除 CTCSS 亚音）、AM、USB、LSB、CW
 - **频谱 + 瀑布图**：Metal GPU 渲染；点击信号即可调谐；支持滚轮缩放与平移；叠加显示频段规划和书签
 - **收音机式频率显示**：鼠标悬停在某一位上滚动滚轮即可调谐，也可以直接输入 `98.2M`、`7074k`、`145.8`
+- **智能信噪比静噪 & 温和型 AGC**：按实时底噪自动计算信道 SNR，空载频道默认静音守听；关闭静噪时 AM/SSB/CW 采用带底噪门限的温和 AGC，避免空频道白噪音刺耳
+- **一键搜台 & 频段巡航扫描**：利用宽带 FFT 加速跳频，支持 `⏮ / ⏭` 自动搜下一台，以及在航空、火腿、对讲等间歇频段自动巡航、遇信号停靠守听（自动过滤 28.8 MHz 晶振谐波）
 - **内置中国频段预设**：广播（中波、短波各米波段、调频）、BPM 授时、航空、航海、业余无线电（160 m – 70 cm）、卫星（Meteor、ISS、Inmarsat、铱星）、公众对讲机、ISM
 - **设备控制**：采样率、射频增益/自动增益、PPM 校正、Bias-T（开启前二次确认）
-- **静噪、S 表、书签、录音**：音频录为 WAV，原始 IQ 录为 `.cu8`
+- **S 表、书签、录音**：实时 SNR 指示，音频录为 WAV，原始 IQ 录为 `.cu8`
 
 ## 安装与运行
 
@@ -37,6 +39,8 @@ open "build/SDR Player.app"         # 或 cp -R "build/SDR Player.app" /Applicat
 | --- | --- |
 | 开始 / 停止 | ⌘R |
 | 按步进调谐 | ⌘← / ⌘→（焦点在频谱上时直接按 ← / →） |
+| 向前 / 向后自动搜台 | ⌘[ / ⌘] |
+| 频段巡航扫描 / 停止 | ⇧⌘S |
 | 切换模式 WFM / NFM / AM / USB / LSB / CW | ⌘1 – ⌘6 |
 | 放大 / 缩小频谱 | ⌘= / ⌘−，或 ⌘ + 滚轮，或触控板捏合 |
 | 收藏当前频率 | ⌘D |
@@ -67,18 +71,18 @@ RTL-SDR (librtlsdr 异步读取)
 ## 测试
 
 ```bash
-swift run -c release sdr-selftest                  # 22 项 DSP 校验（滤波器、各解调模式、立体声分离度、频谱）
+swift run -c release sdr-selftest                  # 26 项 DSP 校验（滤波器、各解调模式、立体声分离度、频谱、智能静噪与 AGC）
 swift run -c release sdr-selftest --device 98.2    # 真机接收一个调频台
 swift run -c release sdr-selftest --hardware       # 真机：19 个频点全频段扫描、4 档采样率、IQ/WAV 录制、连续启停
 
 ./scripts/bundle.sh
-"build/SDR Player.app/Contents/MacOS/sdr-player" --ui-test /tmp/sdr-ui   # 界面自动化测试（40 项，静音运行，输出截图）
+"build/SDR Player.app/Contents/MacOS/sdr-player" --ui-test /tmp/sdr-ui   # 界面自动化测试（43 项，静音运行，输出截图）
 ```
 
 ## 路线图
 
+- [x] 频段扫描器与智能信噪比静噪（自动停在有信号的频点）
 - [ ] RDS 电台名 / 文字信息
-- [ ] 频段扫描器（自动停在有信号的频点）
 - [ ] ADS-B 航班解码、433 MHz 传感器解码
 - [ ] 卫星过境预报
 

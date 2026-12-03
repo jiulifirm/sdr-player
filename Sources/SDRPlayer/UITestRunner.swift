@@ -152,15 +152,39 @@ final class UITestRunner {
         radio.setZoom(1)
         check(radio.viewOffset == 0, "恢复全景")
 
-        section("静噪")
+        section("智能静噪与手动静噪")
+        radio.squelchMode = .auto
+        radio.squelchSNR = 7
+        await wait(0.8)
+        check(radio.squelchOpen && radio.snrDb > 8, String(format: "智能静噪：98.2 MHz 强台自动开锁（SNR %+.1f dB）", radio.snrDb))
+        radio.apply(band: band("air"))
+        await wait(1.0)
+        check(!radio.squelchOpen, String(format: "智能静噪：121.5 MHz 空频道自动静音（SNR %+.1f dB）", radio.snrDb))
+
+        radio.apply(band: band("fm"))
+        await wait(0.8)
+        radio.squelchMode = .manual
         radio.squelchLevel = 0
-        radio.squelchEnabled = true
-        await wait(1.2)
-        check(!radio.squelchOpen, "门限 0 dBFS：静噪关闭音频")
+        await wait(1.0)
+        check(!radio.squelchOpen, "手动门限 0 dBFS：静噪关闭音频")
         radio.squelchLevel = -100
         await wait(0.8)
-        check(radio.squelchOpen, "门限 -100 dBFS：静噪打开")
-        radio.squelchEnabled = false
+        check(radio.squelchOpen, "手动门限 -100 dBFS：静噪打开")
+        radio.squelchMode = .auto
+
+        section("一键自动搜台")
+        radio.tune(to: 93_000_000)
+        await wait(0.6)
+        radio.seekNext()
+        var waited = 0.0
+        while radio.scanState.isActive && waited < 10 {
+            await wait(0.25)
+            waited += 0.25
+        }
+        check(!radio.scanState.isActive && radio.tunedFrequency != 93_000_000 && radio.snrDb >= 6,
+              String(format: "从 93.0 MHz 自动搜到电台 %@（SNR %+.1f dB）", FrequencyFormat.short(radio.tunedFrequency), radio.snrDb))
+        radio.tune(to: 98_200_000)
+        await wait(0.6)
 
         section("书签")
         let count = radio.bookmarks.count

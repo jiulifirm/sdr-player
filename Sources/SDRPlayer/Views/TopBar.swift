@@ -8,7 +8,7 @@ struct TopBar: View {
 
     var body: some View {
         @Bindable var radio = radio
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Button {
                 radio.toggleRunning()
             } label: {
@@ -23,9 +23,11 @@ struct TopBar: View {
 
             FrequencyDisplay(frequency: radio.tunedFrequency) { radio.tune(to: $0) }
 
-            TextField("输入频率 98.2M", text: $entry)
+            ScanCluster()
+
+            TextField("频率 98.2M", text: $entry)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 130)
+                .frame(width: 112)
                 .onSubmit {
                     if let f = FrequencyFormat.parse(entry) { radio.tune(to: f) }
                     entry = ""
@@ -38,14 +40,22 @@ struct TopBar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 300)
+            .frame(width: 276)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            SMeter(levelDb: radio.levelDb,
-                   squelch: radio.squelchEnabled ? radio.squelchLevel : nil,
-                   open: radio.squelchOpen)
-                .frame(width: 170)
+            SMeter(
+                levelDb: radio.levelDb,
+                snrDb: radio.snrDb,
+                squelchThresholdDb: effectiveSquelchThreshold,
+                squelchActive: radio.squelchMode != .off,
+                open: radio.squelchOpen,
+                isRunning: radio.isRunning,
+                onToggleSquelch: {
+                    radio.squelchMode = (radio.squelchMode == .off) ? .auto : .off
+                }
+            )
+            .frame(width: 185)
 
             HStack(spacing: 6) {
                 Button {
@@ -71,6 +81,72 @@ struct TopBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Theme.panel)
+    }
+
+    private var effectiveSquelchThreshold: Double? {
+        switch radio.squelchMode {
+        case .auto: return radio.isRunning ? radio.noiseFloorDb + radio.squelchSNR : nil
+        case .manual: return radio.squelchLevel
+        case .off: return nil
+        }
+    }
+}
+
+/// Car-stereo style seek buttons (⏮ / 巡航 / ⏭).
+private struct ScanCluster: View {
+    @Environment(RadioController.self) private var radio
+
+    var body: some View {
+        let patrolling: Bool = {
+            if case .patrolling = radio.scanState { return true }
+            if case .holding = radio.scanState { return true }
+            return false
+        }()
+        let seekingBack = radio.scanState == .seeking(direction: -1)
+        let seekingFwd = radio.scanState == .seeking(direction: 1)
+
+        HStack(spacing: 4) {
+            Button {
+                seekingBack ? radio.stopScan() : radio.seekPrevious()
+            } label: {
+                Image(systemName: seekingBack ? "stop.fill" : "backward.end.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(seekingBack ? Theme.accent : Color.white.opacity(0.08)))
+                    .foregroundStyle(seekingBack ? .black : .primary)
+            }
+            .buttonStyle(.plain)
+            .help("向前搜台 (⌘[)")
+
+            Button {
+                radio.toggleScanPatrol()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: patrolling ? "dot.radiowaves.left.and.right" : "magnifyingglass")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(patrolling ? "巡航中" : "搜台")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 5).fill(patrolling ? Theme.accent : Color.white.opacity(0.08)))
+                .foregroundStyle(patrolling ? .black : .primary)
+            }
+            .buttonStyle(.plain)
+            .help("在当前频段自动巡航扫描，遇到信号自动停靠守听 (⇧⌘S)")
+
+            Button {
+                seekingFwd ? radio.stopScan() : radio.seekNext()
+            } label: {
+                Image(systemName: seekingFwd ? "stop.fill" : "forward.end.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(seekingFwd ? Theme.accent : Color.white.opacity(0.08)))
+                    .foregroundStyle(seekingFwd ? .black : .primary)
+            }
+            .buttonStyle(.plain)
+            .help("向后搜下一台 (⌘])")
+        }
     }
 }
 
@@ -171,22 +247,41 @@ struct ScrollClickCatcher: NSViewRepresentable {
 
 struct SMeter: View {
     let levelDb: Double
-    let squelch: Double?
+    let snrDb: Double
+    let squelchThresholdDb: Double?
+    let squelchActive: Bool
     let open: Bool
+    let isRunning: Bool
+    let onToggleSquelch: () -> Void
 
     private let low = -100.0
     private let high = 0.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Text("信号")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(String(format: "%.1f dBFS", levelDb))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(open ? Theme.lcd : .secondary)
+            HStack(spacing: 5) {
+                Button(action: onToggleSquelch) {
+                    Text(squelchActive ? (isRunning && !open ? "静噪静音" : "静噪开") : "静噪关")
+                        .font(.system(size: 9, weight: .semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(squelchActive ? (open ? Theme.lcd.opacity(0.22) : Color.orange.opacity(0.28)) : Color.white.opacity(0.08)))
+                        .foregroundStyle(squelchActive ? (open ? Theme.lcd : .orange) : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help("点击快速开关智能静噪（自动过滤空频道白噪音）")
+
+                Spacer(minLength: 2)
+
+                if isRunning {
+                    Text(String(format: "SNR %+.0f dB", snrDb))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(open ? Theme.lcd : .secondary)
+                } else {
+                    Text(String(format: "%.1f dBFS", levelDb))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
             }
             GeometryReader { geo in
                 let fraction = (min(max(levelDb, low), high) - low) / (high - low)
@@ -194,10 +289,11 @@ struct SMeter: View {
                     RoundedRectangle(cornerRadius: 2).fill(Color.white.opacity(0.08))
                     RoundedRectangle(cornerRadius: 2)
                         .fill(LinearGradient(colors: [.green, .yellow, .red], startPoint: .leading, endPoint: .trailing))
+                        .opacity(open || !isRunning ? 1.0 : 0.35)
                         .frame(width: geo.size.width * fraction)
                         .animation(.linear(duration: 0.1), value: fraction)
-                    if let squelch {
-                        let x = (min(max(squelch, low), high) - low) / (high - low) * geo.size.width
+                    if let squelchThresholdDb {
+                        let x = (min(max(squelchThresholdDb, low), high) - low) / (high - low) * geo.size.width
                         Rectangle().fill(Color.white).frame(width: 2).offset(x: x - 1)
                     }
                 }

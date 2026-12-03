@@ -66,6 +66,13 @@ struct RadioCommands: Commands {
             Button("频率 −1 步进") { radio.nudge(-1) }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
             Divider()
+            Button("向后搜下一台") { radio.seekNext() }
+                .keyboardShortcut("]", modifiers: .command)
+            Button("向前搜上一台") { radio.seekPrevious() }
+                .keyboardShortcut("[", modifiers: .command)
+            Button(radio.scanState.isActive ? "停止频段巡航" : "频段巡航扫描") { radio.toggleScanPatrol() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+            Divider()
             ForEach(Array(DemodMode.allCases.enumerated()), id: \.element) { index, mode in
                 Button("\(mode.rawValue) \(mode.title)") { radio.mode = mode }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)

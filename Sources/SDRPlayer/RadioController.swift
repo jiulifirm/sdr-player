@@ -19,6 +19,13 @@ enum Palette: String, CaseIterable, Identifiable, Codable {
     var id: String { rawValue }
 }
 
+enum SquelchMode: String, CaseIterable, Identifiable, Codable {
+    case auto = "智能 (按信噪比)"
+    case manual = "手动 (dBFS)"
+    case off = "关闭"
+    var id: String { rawValue }
+}
+
 /// UI-facing radio state. Lives on the main actor; forwards changes to `RadioEngine`.
 @MainActor
 @Observable
@@ -58,6 +65,7 @@ final class RadioController {
     var mode: DemodMode = .wfm {
         didSet {
             guard mode != oldValue else { return }
+            scanner?.cancel()
             bandwidth = mode.defaultBandwidth
             step = mode.defaultStep
             pushConfig()
@@ -68,18 +76,27 @@ final class RadioController {
     }
     var step: Double = 100_000
 
-    // MARK: Audio
+    // MARK: Audio & Squelch
     var volume: Double = 0.6 {
         didSet { audio.volume = Float(volume) }
     }
     var muted = false {
         didSet { audio.muted = muted }
     }
-    var squelchEnabled = false {
+    var squelchMode: SquelchMode = .auto {
         didSet { pushConfig() }
     }
+    /// Required SNR (dB above channel noise floor) to open auto-squelch.
+    var squelchSNR: Double = 7 {
+        didSet { pushConfig() }
+    }
+    /// Manual squelch threshold in dBFS (used when `squelchMode == .manual`).
     var squelchLevel: Double = -50 {
         didSet { pushConfig() }
+    }
+    var squelchEnabled: Bool {
+        get { squelchMode != .off }
+        set { squelchMode = newValue ? .auto : .off }
     }
     var stereo = true {
         didSet { pushConfig() }
@@ -87,6 +104,14 @@ final class RadioController {
     var ctcssFilter = true {
         didSet { pushConfig() }
     }
+
+    // MARK: Scanner
+    var scanState: ScanState = .idle
+    var scanNotice: String?
+    /// Required SNR (dB above noise floor) for the band scanner to lock onto a signal.
+    var scanSensitivityDb: Double = 9
+    /// Seconds to keep holding on a channel after carrier drops before resuming patrol.
+    var scanHoldSeconds: Double = 3
 
     // MARK: Display
     var fftSize = 4096 {
@@ -107,6 +132,8 @@ final class RadioController {
 
     // MARK: Live stats
     private(set) var levelDb: Double = -120
+    private(set) var noiseFloorDb: Double = -120
+    private(set) var snrDb: Double = 0
     private(set) var squelchOpen = true
     private(set) var stereoLocked = false
     private(set) var dspLoad: Double = 0
@@ -129,6 +156,7 @@ final class RadioController {
     let engine = RadioEngine()
     let audio = AudioOutput()
     private let recorder = RecorderBox()
+    private var scanner: BandScanner?
     private var statsTimer: Timer?
 
     static let recordingsFolder = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
@@ -137,6 +165,7 @@ final class RadioController {
     private init() {
         loadSettings()
         loadBookmarks()
+        scanner = BandScanner(radio: self)
         let audio = audio
         let recorder = recorder
         engine.audioHandler = { samples in
@@ -210,6 +239,7 @@ final class RadioController {
     }
 
     func stop() {
+        scanner?.cancel()
         stopAudioRecording()
         stopIQRecording()
         statsTimer?.invalidate()
@@ -219,6 +249,8 @@ final class RadioController {
         biasTee = false
         isRunning = false
         levelDb = -120
+        noiseFloorDb = -120
+        snrDb = 0
         stereoLocked = false
         saveSettings()
     }
@@ -233,9 +265,13 @@ final class RadioController {
         start()
     }
 
-    // MARK: - Tuning
+    // MARK: - Tuning & Scanning
 
-    func tune(to frequency: Double, snap: Bool = false) {
+    func tune(to frequency: Double, snap: Bool = false, cancelScan: Bool = true) {
+        if cancelScan {
+            scanner?.cancel()
+            scanNotice = nil
+        }
         var f = min(max(frequency, RtlSdrDevice.minFrequency), RtlSdrDevice.maxFrequency)
         if snap, step > 0 { f = (f / step).rounded() * step }
         tunedFrequency = f
@@ -250,6 +286,22 @@ final class RadioController {
             viewOffset = f - centerFrequency
         }
         pushConfig()
+    }
+
+    func seekNext() { scanner?.seek(direction: 1) }
+    func seekPrevious() { scanner?.seek(direction: -1) }
+    func toggleScanPatrol() { scanner?.togglePatrol() }
+    func stopScan() { scanner?.cancel() }
+
+    func setHardwareCenterForScan(_ center: Double) {
+        centerFrequency = center
+        viewOffset = 0
+        engine.setCenterFrequency(center)
+        pushConfig()
+    }
+
+    func setScannerSilent(_ silent: Bool) {
+        audio.scannerSilent = silent
     }
 
     func nudge(_ steps: Int) {
@@ -384,7 +436,17 @@ final class RadioController {
         c.bandwidth = bandwidth
         c.centerFrequency = centerFrequency
         c.offset = tunedFrequency - centerFrequency
-        c.squelchDb = squelchEnabled ? squelchLevel : nil
+        switch squelchMode {
+        case .auto:
+            c.squelchSNR = squelchSNR
+            c.squelchDb = nil
+        case .manual:
+            c.squelchSNR = nil
+            c.squelchDb = squelchLevel
+        case .off:
+            c.squelchSNR = nil
+            c.squelchDb = nil
+        }
         c.stereo = stereo
         c.ctcssFilter = ctcssFilter
         c.fftSize = fftSize
@@ -407,6 +469,8 @@ final class RadioController {
     private func pollStats() {
         let s = engine.stats
         levelDb = s.levelDb
+        noiseFloorDb = s.noiseFloorDb
+        snrDb = s.snrDb
         squelchOpen = s.squelchOpen
         stereoLocked = s.stereoLocked
         dspLoad = s.dspLoad
@@ -422,9 +486,10 @@ final class RadioController {
         let d: [String: Any] = [
             "tuned": tunedFrequency, "center": centerFrequency, "mode": mode.rawValue, "bandwidth": bandwidth,
             "step": step, "sampleRate": sampleRate, "autoGain": autoGain, "gain": gainTenthsDb, "ppm": ppm,
-            "volume": volume, "squelchEnabled": squelchEnabled, "squelchLevel": squelchLevel, "stereo": stereo,
-            "ctcss": ctcssFilter, "fft": fftSize, "averaging": averaging, "minDb": minDb, "maxDb": maxDb,
-            "palette": palette.rawValue,
+            "volume": volume, "squelchMode": squelchMode.rawValue, "squelchSNR": squelchSNR,
+            "squelchLevel": squelchLevel, "scanSensitivityDb": scanSensitivityDb, "scanHoldSeconds": scanHoldSeconds,
+            "stereo": stereo, "ctcss": ctcssFilter, "fft": fftSize, "averaging": averaging,
+            "minDb": minDb, "maxDb": maxDb, "palette": palette.rawValue,
         ]
         defaults.set(d, forKey: "settings")
     }
@@ -439,8 +504,11 @@ final class RadioController {
         if let v = d["gain"] as? Int { gainTenthsDb = v }
         if let v = d["ppm"] as? Int { ppm = v }
         if let v = d["volume"] as? Double { volume = v }
-        if let v = d["squelchEnabled"] as? Bool { squelchEnabled = v }
+        if let v = d["squelchMode"] as? String, let sm = SquelchMode(rawValue: v) { squelchMode = sm }
+        if let v = d["squelchSNR"] as? Double { squelchSNR = v }
         if let v = d["squelchLevel"] as? Double { squelchLevel = v }
+        if let v = d["scanSensitivityDb"] as? Double { scanSensitivityDb = v }
+        if let v = d["scanHoldSeconds"] as? Double { scanHoldSeconds = v }
         if let v = d["stereo"] as? Bool { stereo = v }
         if let v = d["ctcss"] as? Bool { ctcssFilter = v }
         if let v = d["fft"] as? Int, Self.fftOptions.contains(v) { fftSize = v }

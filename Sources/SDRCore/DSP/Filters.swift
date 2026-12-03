@@ -270,32 +270,42 @@ public struct DCBlocker {
     }
 }
 
-/// Peak-tracking automatic gain control for AM / SSB / CW audio.
+/// Peak-tracking automatic gain control for AM / SSB / CW audio, with a noise-floor knee
+/// so empty channels settle to a soft murmur instead of being amplified to full volume.
 public struct AGC {
     private var peak: Float = 1e-4
     private var gain: Float = 1
     private let target: Float
+    private let noiseTarget: Float
     private let attack: Float
     private let decay: Float
     private let maxGain: Float
 
-    public init(sampleRate: Double, target: Float = 0.35, decaySeconds: Double = 0.6, maxGain: Float = 20_000) {
+    public init(
+        sampleRate: Double,
+        target: Float = 0.35,
+        noiseTarget: Float = 0.025,
+        decaySeconds: Double = 0.6,
+        maxGain: Float = 4_000
+    ) {
         self.target = target
+        self.noiseTarget = noiseTarget
         self.attack = Float(1 - exp(-1 / (0.002 * sampleRate)))
         self.decay = Float(exp(-1 / (decaySeconds * sampleRate)))
         self.maxGain = maxGain
     }
 
-    public mutating func process(_ x: inout [Float]) {
+    public mutating func process(_ x: inout [Float], noiseRms: Float = 0) {
         var p = peak, g = gain
-        let target = target, attack = attack, decay = decay, maxGain = maxGain
+        let target = target, attack = attack, decay = decay
+        let gainCap: Float = noiseRms > 1e-7 ? min(maxGain, noiseTarget / noiseRms) : maxGain
         let smooth: Float = 0.002
         x.withUnsafeMutableBufferPointer { buf in
             for i in 0..<buf.count {
                 let a = abs(buf[i])
                 if a > p { p += (a - p) * attack } else { p *= decay }
                 p = max(p, 1e-7)
-                let desired = min(target / p, maxGain)
+                let desired = min(target / p, gainCap)
                 g += (desired - g) * (desired < g ? 0.05 : smooth)
                 buf[i] = max(-1, min(1, buf[i] * g))
             }

@@ -3,6 +3,9 @@ import Foundation
 
 /// Averaged power spectrum of the raw I/Q stream (full tuner bandwidth).
 public final class SpectrumAnalyzer {
+    /// Equivalent noise bandwidth (in bins) of the 4-term Blackman-Harris window.
+    public static let windowENBW: Double = 2.00435
+
     public let fftSize: Int
     public var averaging: Float = 0.5
     public var framesPerSecond: Double = 30
@@ -48,6 +51,16 @@ public final class SpectrumAnalyzer {
     }
 
     deinit { vDSP_DFT_DestroySetup(setup) }
+
+    /// Clears buffered samples and exponential smoothing (call after changing hardware centre frequency).
+    public func resetSmoothing() {
+        pendingRe.removeAll(keepingCapacity: true)
+        pendingIm.removeAll(keepingCapacity: true)
+        vDSP_vclr(&accumulated, 1, vDSP_Length(fftSize))
+        smoothed.removeAll(keepingCapacity: true)
+        transformCount = 0
+        samplesSinceFrame = 0
+    }
 
     /// Feeds samples; returns a new spectrum frame (dBFS, DC in the middle) when one is due.
     public func feed(re: [Float], im: [Float], sampleRate: Double) -> [Float]? {

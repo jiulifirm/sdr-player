@@ -9,6 +9,7 @@ final class AudioOutput: @unchecked Sendable {
     private let paramLock = NSLock()
     private var _volume: Float = 0.6
     private var _muted = false
+    private var _scannerSilent = false
 
     var volume: Float {
         get { paramLock.lock(); defer { paramLock.unlock() }; return _volume }
@@ -18,6 +19,16 @@ final class AudioOutput: @unchecked Sendable {
     var muted: Bool {
         get { paramLock.lock(); defer { paramLock.unlock() }; return _muted }
         set { paramLock.lock(); _muted = newValue; paramLock.unlock() }
+    }
+
+    var scannerSilent: Bool {
+        get { paramLock.lock(); defer { paramLock.unlock() }; return _scannerSilent }
+        set {
+            paramLock.lock()
+            _scannerSilent = newValue
+            paramLock.unlock()
+            if newValue { ring.clear() }
+        }
     }
 
     func start() throws {
@@ -35,7 +46,8 @@ final class AudioOutput: @unchecked Sendable {
                 if got < frames {
                     for i in got..<frames { left[i] = 0; right[i] = 0 }
                 }
-                let gain: Float = (self?.muted ?? true) ? 0 : (self?.volume ?? 0)
+                let silent = (self?.muted ?? true) || (self?.scannerSilent ?? false)
+                let gain: Float = silent ? 0 : (self?.volume ?? 0)
                 for i in 0..<got {
                     left[i] *= gain
                     right[i] *= gain

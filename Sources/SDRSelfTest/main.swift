@@ -253,6 +253,34 @@ do {
     }
 }
 
+print("▶ 智能信噪比静噪与温和型 AGC")
+do {
+    var emptyNFM = RadioConfig()
+    emptyNFM.mode = .nfm
+    emptyNFM.bandwidth = 12_500
+    emptyNFM.offset = 200_000
+    emptyNFM.squelchSNR = 7
+    let idle = run(config: emptyNFM, seconds: 0.6) { _ in (0, 0) }
+    check(abs(idle.stats.snrDb) < 2.5, String(format: "纯底噪估计 SNR ≈ 0 dB（实测 %.1f dB）", idle.stats.snrDb))
+    check(!idle.stats.squelchOpen, "空载频道自动静噪静音")
+
+    let active = run(config: emptyNFM, seconds: 0.6) { t in
+        let phase = 2 * Double.pi * 200_000 * t + 2.0 * sin(2 * Double.pi * 1_000 * t)
+        return (Float(0.2 * cos(phase)), Float(0.2 * sin(phase)))
+    }
+    check(active.stats.snrDb > 25 && active.stats.squelchOpen,
+          String(format: "有信号时自动开锁（SNR +%.1f dB）", active.stats.snrDb))
+
+    var emptyAM = RadioConfig()
+    emptyAM.mode = .am
+    emptyAM.bandwidth = 9_000
+    emptyAM.offset = -150_000
+    emptyAM.squelchSNR = nil // squelch off: test raw AGC noise floor comfort
+    let amIdle = run(config: emptyAM, seconds: 0.8) { _ in (0, 0) }
+    let idleRms = sqrt(power(amIdle.left))
+    check(idleRms < 0.06, String(format: "AM 空频道温和 AGC 底噪 RMS %.3f（< 0.06，不炸耳）", idleRms))
+}
+
 print(String(format: "\n用时 %.1f 秒", Date().timeIntervalSince(start)))
 
 // Optional hardware check: `sdr-selftest --device [MHz]` receives a real FM station for 4 seconds.
