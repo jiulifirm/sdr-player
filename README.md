@@ -67,8 +67,12 @@ RTL-SDR (librtlsdr 异步读取)
 ## 测试
 
 ```bash
-swift run -c release sdr-selftest              # 22 项 DSP 校验（滤波器、各解调模式、立体声分离度、频谱）
-swift run -c release sdr-selftest --device 98.2  # 加上真机接收测试
+swift run -c release sdr-selftest                  # 22 项 DSP 校验（滤波器、各解调模式、立体声分离度、频谱）
+swift run -c release sdr-selftest --device 98.2    # 真机接收一个调频台
+swift run -c release sdr-selftest --hardware       # 真机：19 个频点全频段扫描、4 档采样率、IQ/WAV 录制、连续启停
+
+./scripts/bundle.sh
+"build/SDR Player.app/Contents/MacOS/sdr-player" --ui-test /tmp/sdr-ui   # 界面自动化测试（40 项，静音运行，输出截图）
 ```
 
 ## 路线图

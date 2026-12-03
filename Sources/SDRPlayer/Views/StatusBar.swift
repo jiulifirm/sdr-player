@@ -26,6 +26,10 @@ struct StatusBar: View {
                     .padding(.vertical, 2)
                     .background(Capsule().fill(radio.stereoLocked ? Color.red.opacity(0.8) : Color.gray.opacity(0.35)))
             }
+            if radio.isOverloaded {
+                Label(String(format: "过载 %.1f%%，请降低射频增益", radio.clipping * 100), systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
             if radio.isRecordingAudio || radio.isRecordingIQ {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     HStack(spacing: 4) {

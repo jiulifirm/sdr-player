@@ -8,41 +8,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched as a bare SwiftPM executable (not from a .app bundle).
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        if CommandLine.arguments.contains("--muted") {
+            RadioController.shared.muted = true
+        }
         if CommandLine.arguments.contains("--autostart") {
             RadioController.shared.start()
         }
         // Debug: `--snapshot <path.png>` saves a PNG of the main window after 6 seconds.
-        if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > i + 1 {
-            let path = CommandLine.arguments[i + 1]
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-                Self.snapshot(to: URL(fileURLWithPath: path))
-            }
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--snapshot"), args.count > i + 1 {
+            let url = URL(fileURLWithPath: args[i + 1])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { WindowSnapshot.save(to: url) }
         }
-    }
-
-    private static func findMetalView(in view: NSView) -> NSView? {
-        if String(describing: type(of: view)).contains("MTKView") { return view }
-        for sub in view.subviews { if let found = findMetalView(in: sub) { return found } }
-        return nil
-    }
-
-    private static func snapshot(to url: URL) {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
-              let view = window.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
-        view.cacheDisplay(in: view.bounds, to: rep)
-        // Metal layers are not captured by cacheDisplay; composite an offscreen render of the waterfall.
-        if let mtk = Self.findMetalView(in: view), let image = WaterfallRenderer.current?.renderImage(scale: 2),
-           let context = NSGraphicsContext(bitmapImageRep: rep) {
-            let frame = mtk.convert(mtk.bounds, to: view)
-            let flipped = view.isFlipped ? NSRect(x: frame.minX, y: view.bounds.height - frame.maxY, width: frame.width, height: frame.height) : frame
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = context
-            context.cgContext.draw(image, in: flipped)
-            NSGraphicsContext.restoreGraphicsState()
-        }
-        if let png = rep.representation(using: .png, properties: [:]) {
-            try? png.write(to: url)
+        // Automated UI test: `--ui-test <folder>`.
+        if let i = args.firstIndex(of: "--ui-test"), args.count > i + 1 {
+            let runner = UITestRunner(folder: URL(fileURLWithPath: args[i + 1]))
+            Task { await runner.run() }
         }
     }
 

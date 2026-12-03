@@ -111,6 +111,9 @@ final class RadioController {
     private(set) var stereoLocked = false
     private(set) var dspLoad: Double = 0
     private(set) var droppedBlocks = 0
+    /// Fraction of ADC samples at the rails.
+    private(set) var clipping: Double = 0
+    var isOverloaded: Bool { isRunning && clipping > 0.001 }
 
     // MARK: Recording
     private(set) var isRecordingAudio = false
@@ -237,15 +240,8 @@ final class RadioController {
         if snap, step > 0 { f = (f / step).rounded() * step }
         tunedFrequency = f
 
-        let pb = mode.passband(bandwidth: bandwidth)
-        let reach = max(abs(pb.low), abs(pb.high))
-        let usable = sampleRate / 2 - reach - sampleRate * 0.03
-        let offset = f - centerFrequency
-        let tooCloseToDC = abs(offset) < reach + 5_000
-        if abs(offset) > usable || tooCloseToDC {
-            // Re-centre the hardware so the station sits clear of the DC spike.
-            var newCenter = f + max(sampleRate / 8, reach + 20_000)
-            newCenter = min(max(newCenter, 250_000), RtlSdrDevice.maxFrequency)
+        if !TuningPlanner.centerIsValid(centerFrequency, tuned: f, sampleRate: sampleRate, mode: mode, bandwidth: bandwidth) {
+            let newCenter = TuningPlanner.center(for: f, sampleRate: sampleRate, mode: mode, bandwidth: bandwidth)
             centerFrequency = newCenter
             engine.setCenterFrequency(newCenter)
             viewOffset = zoom > 1 ? f - newCenter : 0
@@ -414,6 +410,7 @@ final class RadioController {
         squelchOpen = s.squelchOpen
         stereoLocked = s.stereoLocked
         dspLoad = s.dspLoad
+        clipping = s.clipping
         droppedBlocks = engine.droppedBlockCount
     }
 

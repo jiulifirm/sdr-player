@@ -308,6 +308,10 @@ if let flag = CommandLine.arguments.firstIndex(of: "--device") {
     }
 }
 
+if CommandLine.arguments.contains("--hardware") {
+    hardwareSuite()
+}
+
 if failures == 0 {
     print("全部通过 ✅")
 } else {

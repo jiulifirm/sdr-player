@@ -28,6 +28,8 @@ public struct RadioStats: Sendable {
     public var stereoLocked: Bool = false
     /// Fraction of real time spent in DSP (0.05 = 5 %).
     public var dspLoad: Double = 0
+    /// Fraction of ADC samples at the rails (0 or 255) — > 0.1 % means the gain is too high.
+    public var clipping: Double = 0
 
     public init() {}
 }
@@ -122,6 +124,12 @@ public final class RadioPipeline: @unchecked Sendable {
     public func process(bytes: UnsafePointer<UInt8>, count: Int) {
         let n = count / 2
         guard n > 0 else { return }
+        var railed = 0
+        for i in 0..<count where bytes[i] == 0 || bytes[i] == 255 { railed += 1 }
+        let clip = Double(railed) / Double(count)
+        lock.lock()
+        currentStats.clipping = currentStats.clipping * 0.8 + clip * 0.2
+        lock.unlock()
         if re.count != n {
             re = [Float](repeating: 0, count: n)
             im = [Float](repeating: 0, count: n)
@@ -292,6 +300,9 @@ public final class RadioPipeline: @unchecked Sendable {
             }
             deemphasisLeft.process(&left)
             deemphasisRight.process(&right)
+            // Headroom: L = (L+R) + (L−R) can exceed full scale on loud, over-deviated stations.
+            for i in left.indices { left[i] *= 0.7 }
+            for i in right.indices { right[i] *= 0.7 }
             return (left, right, power)
 
         case .nfm:

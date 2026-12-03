@@ -221,6 +221,8 @@ struct FrequencyAxis: View {
                 context.stroke(Path { p in p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: 5)) },
                                with: .color(.secondary), lineWidth: 1)
                 let label = String(format: "%.\(decimals)f", tick / 1e6)
+                // Skip labels that would be clipped at the edges or collide with the unit label.
+                guard x > 22, x < size.width - 52 else { continue }
                 context.draw(Text(label).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary),
                              at: CGPoint(x: x, y: 14))
             }

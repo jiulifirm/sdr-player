@@ -24,7 +24,7 @@ struct WaterfallView: NSViewRepresentable {
         let view = MTKView(frame: .zero, device: context.coordinator.device)
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0.02, alpha: 1)
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = 30
         view.enableSetNeedsDisplay = false
         view.isPaused = false
         view.framebufferOnly = true
