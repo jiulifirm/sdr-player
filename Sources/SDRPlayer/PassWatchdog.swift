@@ -188,6 +188,12 @@ final class PassWatchdog {
         writeMarkdownReport()
     }
 
+    private static func passKey(_ pass: SatellitePass) -> String {
+        // Stable bucket keyed by NORAD ID + 15-minute TCA window so 1s AOS refinement jitter never splits a pass
+        let tcaBucket = Int((pass.maxTime.timeIntervalSince1970 / 900.0).rounded())
+        return "\(pass.satellite.noradID)-\(tcaBucket)"
+    }
+
     // MARK: - 1 Hz Mission Control Tick
 
     private func tick() {
@@ -222,13 +228,14 @@ final class PassWatchdog {
         )
 
         // Pick best currently overhead pass (elevation >= 1.5°)
+        let activeKey = activePass.map(Self.passKey)
         let liveCandidates: [(SatellitePass, SatelliteObservation, Double)] = schedule.compactMap { pass in
             guard now >= pass.startTime.addingTimeInterval(-10),
                   now <= pass.endTime.addingTimeInterval(10),
                   let obs = SatellitePropagator.observe(pass.satellite, from: radio.groundStation, at: now),
                   obs.elevationDeg >= 1.5 else { return nil }
             var score = pass.maxElevationDeg + max(0, obs.elevationDeg) * 0.45
-            if activePass?.id == pass.id && obs.elevationDeg >= 7.0 {
+            if activeKey == Self.passKey(pass) && obs.elevationDeg >= 7.0 {
                 score += 10.0 // hysteresis to prevent mid-pass thrashing
             }
             return (pass, obs, score)
@@ -237,7 +244,7 @@ final class PassWatchdog {
         if let best = liveCandidates.max(by: { $0.2 < $1.2 }) {
             let chosenPass = best.0
             let obs = best.1
-            if activePass?.id != chosenPass.id {
+            if activeKey != Self.passKey(chosenPass) {
                 if activePass != nil {
                     finalizeActivePass(now: now, reason: "切换至更高仰角过境卫星 \(chosenPass.satellite.name)")
                 }
